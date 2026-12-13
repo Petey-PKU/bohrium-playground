@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-09/schema",
+  "title": "ExperimentFeasibilityAuditResult",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "summary",
+    "plan_audits",
+    "version_comparison",
+    "resource_budget_schedule",
+    "confirmation_and_escalation",
+    "sources",
+    "uncertainty",
+    "change_records",
+    "verification"
+  ],
+  "properties": {
+    "case_id": { "type": "string", "minLength": 1 },
+    "status": {
+      "type": "string",
+      "enum": ["completed", "partial", "blocked"]
+    },
+    "overall_verdict": {
+      "type": "string",
+      "enum": ["feasible", "conditionally_feasible", "infeasible", "insufficient_information"]
+    },
+    "recommended_plan_id": { "type": ["string", "null"] },
+    "prospective_boundary_notice": { "type": "string" },
+    "summary": { "type": "object" },
+    "plan_audits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["plan_id", "verdict", "domain_checks", "blockers", "conditions_for_proceeding", "missing_information"],
+        "properties": {
+          "plan_id": { "type": "string" },
+          "plan_version": { "type": "string" },
+          "verdict": {
+            "type": "string",
+            "enum": ["feasible", "conditionally_feasible", "infeasible", "insufficient_information"]
+          },
+          "action_bucket": {
+            "type": "string",
+            "enum": ["proceed_now", "proceed_after_conditions", "redesign_required", "escalate_human_review"]
+          },
+          "domain_checks": { "type": "array" },
+          "blockers": { "type": "array" },
+          "conditions_for_proceeding": { "type": "array" },
+          "missing_information": { "type": "array" }
+        }
+      }
+    },
+    "version_comparison": { "type": "object" },
+    "resource_budget_schedule": { "type": "object" },
+    "confirmation_and_escalation": { "type": "object" },
+    "sources": { "type": "array" },
+    "uncertainty": { "type": "array" },
+    "change_records": { "type": "array" },
+    "verification": { "type": "object" }
+  }
+}
