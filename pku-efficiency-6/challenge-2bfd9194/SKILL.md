@@ -1,79 +1,76 @@
 ---
 name: research-library-steward
-description: "Ingest, audit, deduplicate, version, repair, and archive scientific research file libraries with SHA-256 integrity, field-level metadata provenance, four-signal version DAGs, exception/recovery ledgers, and independent replay verification. Trigger for 科研资料库管理, 文件入库, 目录组织, 元数据维护, 版本管理, 长期归档, library repair, aliases, administrative version notes, deduplication, or handover manifests."
+description: "Ingest, repair, deduplicate, version, search, and archive scientific research file libraries with SHA-256 integrity, four-entity identity, partial-order administrative versioning, provenance-tagged metadata, atomic materialization, and independent 8-gate replay verification. Trigger for 科研资料库管理, 文件入库, 目录组织, 元数据维护, 版本管理, 长期归档, library repair, aliases, administrative version notes, deduplication, or handover manifests."
 ---
 
 # Research Library Steward (`research-library-steward`)
 
-Deterministic-first Skill for scientific file ingestion, directory normalization, provenance-tagged metadata cataloging, content-based deduplication, four-signal version lineage management, and verifiable long-term archiving.
+Deterministic-first Skill for workorder-driven scientific library repair, ingestion, deduplication, administrative version resolution, provenance metadata cataloging, and verifiable archiving.
 
-## Fast 3-Step Execution Protocol (Follow Strictly)
+## Mandatory 4-Stage Execution Order
 
-Always locate `SKILL_DIR` first (default `/skills/weekly-skill`, or the directory containing this `SKILL.md`):
+Use direct absolute paths under `/skills/weekly-skill/scripts/` (never rely on shell variables surviving across tool calls).
 
-```bash
-SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
-[ -d "$SKILL_DIR/scripts" ] || SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
-```
+### Stage 1 — Read Full Workorder FIRST (Before Running Anything)
+1. Read `/input/case.json` and `/input/task.md` completely.
+2. Identify every requested operation, `output_contract` field, required output file, directory/naming constraint, search/question item, permission/access restriction, and whether archive expansion is forbidden.
 
-### Step 1 — Run Deterministic Ingestion, Audit & Early Checkpoint (1 Command)
-Read-only inventory of `/input`, magic-byte sniffing, PDF/OCR/Office/text extraction, companion table cross-check, SHA-256 + normalized-text deduplication, four-signal version DAG, non-destructive materialization into `/app/output/library/`, post-copy SHA-256 verification, and early contract-compliant `/app/output/result.json`:
-
-```bash
-python3 "$SKILL_DIR/scripts/steward_engine.py" \
-  --input /input \
-  --work /app/work \
-  --output /app/output
-```
-
-*(Never mutate `/input`. If the case explicitly forbids archive expansion, append `--no-expand-archives`.)*
-
-### Step 2 — Semantic Review of Actual Files, Case Contract & Admin Notes
-1. Read `/input/case.json` and `/input/task.md` completely to check every case-specific rule, directory/naming constraint, required output file, and `output_contract` field.
-2. Read `/app/work/llm_review_digest.md` (which extracts all detected administrative version notes, multi-file families, `WARN_FILENAME_CONTRADICTS_CONTENT`, metadata conflicts, and exceptions).
-3. Inspect any ambiguous source files directly from `/input` when needed (never guess metadata or version priority from filenames or erroneous domain labels — actual files and primary papers are ground truth).
-4. If the case requires custom `output_contract` structures, additional narrative/index files, nuanced version adjudication from natural-language admin notes, or metadata corrections grounded in source text, write `/app/work/llm_overrides.json` following the schema at the end of `/app/work/llm_review_digest.md` (and produce any extra case-required files under `/app/output/`).
-   - If the case explicitly asks for an editable Office/slide/diagram artifact, also render a real PDF/PNG preview using preinstalled container tools listed in `environment/resources.yaml` (e.g., `soffice` + `pdftoppm`).
-
-### Step 3 — Finalize & Run Mandatory 8-Gate Verification
-Merge `/app/work/llm_overrides.json` (if created), finalize `/app/output/result.json` + `/app/output/handover_report.md`, and run the deterministic 8-gate verifier:
+### Stage 2 — Run Read-Only Audit, Identity Analysis & Early Checkpoint (1 Command)
+Performs read-only `lstat` inventory (with symlink confinement and 4-tuple permission checks), SHA-256 caching, budgeted OCR, multi-format extraction (PDF/OOXML/MD/CSV/TSV/JSON/BibTeX/XLSX), 4-entity identity & partial-order administrative DAG analysis, alias-forwarding search execution, and writes atomic partial checkpoint `/app/output/result.json` + `/app/work/review_digest.md` + `/app/work/review_queue.json`:
 
 ```bash
-python3 "$SKILL_DIR/scripts/finalize_and_verify.py" \
-  --work /app/work \
-  --output /app/output
+python3 /skills/weekly-skill/scripts/steward_engine.py --input /input --work /app/work --output /app/output
 ```
 
-Also verify independent third-party replay inside `/app/output`:
+*(Append `--no-expand-archives` only if `/input/case.json` or `/input/task.md` forbids archive expansion.)*
+
+Useful on-demand inspection helpers during review:
+```bash
+python3 /skills/weekly-skill/scripts/steward_engine.py --work /app/work --read-doc F0001 --page 1 --offset 0 --max-chars 4000
+python3 /skills/weekly-skill/scripts/steward_engine.py --work /app/work --query "alias, file_id, doc_id, or keyword" --limit 5
+```
+
+### Stage 3 — Complete Semantic Review & Write `/app/work/reviewed_decisions.json`
+1. Read `/app/work/review_digest.md` and `/app/work/review_queue.json` completely.
+2. Always complete semantic review (even if confirming automated defaults, set `"review_completed": true`):
+   - Adjudicate any `fork_conflict`, `obsolete_no_replacement`, or `ERR_AMBIGUOUS_BASENAME_REF` using actual file contents and administrative version notes (never invent publisher revisions or guess from filenames).
+   - Provide exact `evidence_quote` + `source_file` + `source_locator` for any `metadata_decisions` (ungrounded overrides are rejected by Stage 4).
+   - Populate every custom `output_contract` field in `contract_field_values` (and `search_answers` if the workorder requires answers) with genuine computed/verified content — placeholders fail Gate G7.
+   - If the workorder specifies custom target paths, list them in `custom_target_paths`; if it requests an extra artifact file under `/app/output/`, produce it before Stage 4.
+
+### Stage 4 — Atomic Materialization, Single-State Rebuild & Bounded Verification
+Rebuilds the identity graph cleanly from scratch, atomically materializes `/app/output/library/` via staging, dual-hashes every `.alias.json` pointer (`pointer_sha256` + `resolved_payload_sha256`), writes all manifests/CSVs/logs/reports, and runs the independent 8-gate verifier:
 
 ```bash
-python3 /app/output/replay_verify.py --output-dir /app/output
+python3 /skills/weekly-skill/scripts/finalize_and_verify.py --work /app/work --output /app/output
 ```
 
-**Do NOT finish until `verification_report.json` reports `"overall_pass": true` (8/8 gates passed).** If any gate fails, read its `issues` array, fix the root cause, and re-run Step 3.
+Confirm independent third-party replay against `/input`:
+```bash
+python3 /skills/weekly-skill/scripts/replay_verify.py --output-dir /app/output --input-dir /input
+```
+
+**Post-Finalization Mechanical Check & Bounded Repair Rule**:
+1. After Stage 4, inspect `/app/output/result.json` directly: confirm original `case_id`, final `status` (`completed` vs `partial`), every requested `output_contract` field, all `required_files`, and every original workorder task item. A gate PASS alone does not prove semantic completeness.
+2. If any gate fails, inspect `failed_gates` and fix the root cause in at most 2–3 repair cycles. If the same deterministic failure repeats, stop retrying that operation, never weaken verification rules or fabricate evidence, and preserve the honest `partial` `/app/output/result.json` with explicit `uncertainty` and `exceptions_and_recovery.json`.
 
 ---
 
-## Non-Negotiable Grounding & Honesty Rules
-1. **Zero Silent Skipping**: Every discovered file MUST satisfy `ingested + deduplicated_alias + quarantined + skipped_with_reason == total_discovered`. Permission-denied directories/files (`chmod 000`), broken symlinks, corrupt/truncated files, empty files, scanned PDFs without text layers, and unsafe archive entries MUST be explicitly logged in `exceptions_and_recovery.json` with concrete recovery actions.
-2. **Content Over Filename**: Deduplication uses SHA-256 and NFKC normalized text hashing; version priority strictly follows `P1 Admin Version Notes > P2 Internal Document Markers > P3 Structural Diff > P4 Filename/mtime`. Never overwrite same-named files — preserve every version or disambiguate with `__{sha256[:8]}`.
-3. **Provenance-Tagged Metadata**: Every non-null metadata value MUST carry `source_file`, `source_locator`, and `method`. Missing fields MUST stay `null` with `missing_reason`; never fabricate authors, years, DOIs, or project IDs from filenames.
-4. **Honest Status**: Set `status: "partial"` whenever unresolved errors, unreadable items, or fork conflicts remain; only set `"completed"` when every item is cleanly resolved and all `output_contract` fields are populated.
+## Core Grounding & Safety Rules
+- **Never mutate `/input`** and never follow symlinks escaping `/input`.
+- **Never widen restricted permissions** (e.g. `0600` stays `0600`); record `posix_mode`, `declared_access_policy`, `effective_readability`, and `authorized_for_disclosure` separately.
+- **Zero silent drops**: `ingested + deduplicated_alias + quarantined + skipped_with_reason == total_discovered`, verified independently against `/input`.
+- **Separate administrative version status from scientific revision**: distinguish `administratively_supersedes`, `content_revision_of`, `exact_duplicate_of`, `alias_of`, `alternate_representation_of`, and `conflicts_with`. Allow `canonical_file_id = null` for obsolete singletons or unresolved conflicts.
 
-## Key Deliverables Produced Under `/app/output/`
-- `result.json` — Contract-complete top-level output (`case_id`, all `output_contract` fields, `status`, `summary`, `artifacts`, `sources`, `uncertainty`, `change_records`, `verification`)
-- `library/` — Non-destructively materialized directory tree (`canonical/`, `versions_archive/`, `duplicates_aliases/`, `conflicts_review/`, `admin_notes/`, `quarantine/`)
-- `manifest.json` — Complete per-file audit record (permissions, magic-byte sniff, pre/post SHA-256, disposition, lineage, metadata)
-- `metadata_catalog.json` & `metadata_catalog.csv` — Provenance-tagged metadata catalog + companion label conflict log
-- `version_lineage.json` — Document families, DAG edges (`supersedes`, `exact_duplicate_of`, `content_alias_of`, `fork_conflict_with`), diff summaries, admin directives, filename warnings
-- `SHA256SUMS.txt` & `directory_tree.txt` — Independently checkable checksums and layout
-- `exceptions_and_recovery.json` & `archive_handover_card.json` — Structured exception ledger and handover card
-- `operation_log.jsonl`, `handover_report.md`, `verification_report.json`, `replay_verify.py` — Full reproducible audit trail
+## Deliverables Produced Under `/app/output/`
+- `result.json`, `verification_report.json`, `requirement_coverage.json`, `handover_report.md`
+- `library/` (`canonical/`, `versions_archive/`, `duplicates_aliases/`, `conflicts_review/`, `admin_notes/`, `quarantine/`)
+- `manifest.json`, `metadata_catalog.json`, `metadata_catalog.csv`, `version_lineage.json`
+- `SHA256SUMS.txt`, `directory_tree.txt`, `archive_handover_card.json`
+- `search_results.json`, `repair_actions.jsonl`, `exceptions_and_recovery.json`, `operation_log.jsonl`, `replay_verify.py`
 
-## Included Reference Resources
-- Directory & naming template: `templates/directory_template.yaml`
-- Metadata field dictionary: `templates/metadata_mapping.json`
-- Output JSON schema: `schemas/result_schema.json`
-- Four-signal version & 6-element specification: `references/directory_and_version_spec.md`
-- 11-class exception & recovery playbook: `references/exception_recovery_playbook.md`
+## Bundled Templates, References & Self-Contained Verification Kit
+- Templates & schema: `templates/directory_template.yaml`, `templates/metadata_mapping.json`, `schemas/result_schema.json`
+- Specifications: `references/directory_and_version_spec.md`, `references/exception_recovery_playbook.md`
 - Minimal illustrative example: `examples/minimal_example.md`
+- Self-contained synthetic evaluation kit (A01–A16 negative controls & regressions): `eval_kit/README.md`

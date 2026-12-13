@@ -1,0 +1,22 @@
+{
+  "schema_version": "steward-eval-invariants/v2.0.1",
+  "synthetic_notice": "Local synthetic regression suite only; not official benchmark data.",
+  "negative_controls": {
+    "A01": "Output contract requires unresolved field (e.g. answers) without genuine value -> Gate G7 MUST fail (no placeholder pass).",
+    "A02": "Single document marked obsolete with no replacement -> canonical_file_id MUST be null (obsolete_no_replacement).",
+    "A03": "Partial-order admin notes (A supersedes C AND B supersedes C) -> MUST NOT forge A->B edge; sets fork_conflict & canonical_file_id=null.",
+    "A04": "Stage-3 decision reverses initial version winner -> ZERO cycles, disk library/ & manifest & lineage & SHA256SUMS all consistent.",
+    "A05": "Admin note cites ambiguous basename existing in 2 folders -> MUST emit ERR_AMBIGUOUS_BASENAME_REF.",
+    "A06": "Two reports identical except scientific sign (+0.12 mV vs -0.12 mV) -> MUST NOT merge as alternate_representation_alias.",
+    "A07": "Tampering .alias.json pointer content to '{}' -> independent replay_verify Gate G3 MUST fail.",
+    "A08": "Truncated PDF containing 'endobj' but missing '%%EOF' -> MUST be flagged ERR_CORRUPT_FILE and quarantined.",
+    "A09": "Ungrounded metadata override absent from source text -> Stage 4 MUST reject with ERR_UNGROUNDED_METADATA_OVERRIDE.",
+    "A10": "Alias-forwarding search after library repair using registered alias -> MUST recall canonical target document.",
+    "A11": "9-document exact ID search hits exact F0009 / DOC-009 while nonexistent query returns 0 hits (zero unconditional canonical bonus).",
+    "A12": "Empty answers {}, manifest pointer, nested TODO, and bogus case_id overwrite are all rejected; valid filename 'todo-list.csv' and code 'TBD-123' pass.",
+    "A13": "First run on empty output dir with required_files produces 'completed' + 8/8 matching 2nd re-run.",
+    "A14": "Same-byte admin supersession ('copy.txt supersedes a.txt') and explicit P1 mark_canonical over P2 v2 preserve canonical_current and storage representative.",
+    "A15": "3-node reversal (auto A->B->C, decision C->A) prunes reverse path with zero cycles; confirming existing alias_of creates zero duplicate edges.",
+    "A16": "Real quote paired with fabricated value ('Lin measured' != 'Tube Furnace') rejected; companion table exact-path x/a.txt DOI does not pollute y/a.txt."
+  }
+}

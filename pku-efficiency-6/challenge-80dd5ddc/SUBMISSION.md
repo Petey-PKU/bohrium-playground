@@ -1,55 +1,67 @@
-# 作品说明：`research-kb-grounded-qa`（带版本和段落引用的科研知识库问答 Skill）
+# 作品说明：`research-kb-grounded-qa`（带版本和段落引用的科研知识库问答 Skill，v2.0.1）
 
 ## 一、好任务：解决什么真实问题，为什么值得做
 
-科研团队在多文件、多版本知识库中检索与问答时，最危险的不是“找不到话”，而是“回答读起来很通顺，但证据链断了或指错了版本”：
+科研团队在多文件、多版本知识库中检索与问答时，最隐蔽且高危的失败模式并不是“完全答不上来”，而是“表述流畅却悄然断链、错版或篡改数值”：
 
-1. **引用幻觉与坐标错位**：基础 Agent 常凭记忆拼接段落或报错页码/行号，读者回原文核对时根本找不到对应句子。
-2. **误引已淘汰版本**：文件夹中同时存在 `FINAL_v3`（实为旧版）与真正被行政版本备注（administrative version notes）确认为现行的新版，普通检索极易把作废参数当成当前结论。
-3. **遇到冲突硬给单一答案**：当两份同级备忘录给出相反参数且无权威裁决时，基础 Agent 往往随意挑一个而隐藏分歧。
-4. **库里没依据却硬编**：面对知识库中确实未覆盖的问题，或相关文件因无权限（`chmod 000`）、损坏、扫描件无文本层而不可读时，模型常倾向于“礼貌猜测”而非诚实拒答。
-5. **过程不可复跑复核**：缺少文件哈希、版本台账、检索轨迹与独立引用回链检验，换一个人无法复现同一问答过程。
+1. **手工抄录坐标导致的引用错位与幻觉**：传统问答流程让模型手抄 `page`、`line_range`、`version_label` 与长段引文，极易出现差 1 行、错页码、漏版本标签或拼凑原文片段。
+2. **误把淘汰版本当现行答案、或历史引文掩盖错误主结论**：目录里同时存在误导命名的 `FINAL_v3`、行政版本备注（administrative version notes）指定的现行版以及同级分叉文档；缺乏偏序建模与角色隔离核验时，旧版数值极易混入主结论。
+3. **跨语言与别名改名导致的检索漏召**：问题用中文或简称提问，而真正包含答案的 PDF/表格以英文全称或别名表中的映射文件名存放，纯关键词检索会误判“无依据”或漏掉 PDF 证据。
+4. **数值自相矛盾、虚假冲突与“空壳部分支持”**：模型可能改错数值或量纲、裁掉负号/前导数字、对同一段文本切两个子串冒充 `conflicting_evidence`、或在 `partially_supported` 中不提供任何实证引用。
+5. **权限边界、编码兼容与重跑脏状态**：容器以 root 运行时普通 `open()` 无法识别 `chmod 000` 禁用文件；GB18030/UTF-16 文本与稀疏 CSV/XLSX 表格常导致校验错行；草稿字段类型异常或自定义字段覆盖可能导致裸异常或残留旧版 `completed` 状态。
 
-本题通过“先治库建坐标索引 → 双池版本感知混合检索 → 论断级 1-to-1 证据回链 → 确定性原文逐字核验门禁”，确保每个论断可回溯到具体文件、版本、哈希与页/段/行坐标，并能对缺证、冲突和权限受限做出分级诚实披露。
+本 Skill v2.0.1 通过“**稳定 `evidence_id` 程序化引文装配 + 5 池去重/别名转发混合检索 + 严格 8 门禁（类型强坐标/角色隔离/数值量纲校验）+ 5 级诚实不确定性披露**”，将科研问答转化为可审计、可第三方复跑验证的确定性证据链。
 
 ---
 
-## 二、好作品：方案设计、关键流程、输入输出与适用条件
+## 二、好作品：v2.0.1 架构设计、关键流程、输入输出与边界
 
-### 1. 三段式架构（先治库再检索 + 论断级综合 + 8 门禁原文回链核验）
-- **核心设计原则**：Contract-First（动态解析 `/input/case.json` 与 `/input/task.md` 的 `case_id`、`output_contract` 与全部问题）、纯 Python 3.9+ 标准库离线运行（零外部 API 密钥依赖）、运行时自动探测容器预装 PDF/OCR 工具。
-- **Stage 1（`scripts/kb_index_and_retrieve.py`，1 条命令完成全库审计、坐标索引与双池检索）**：
-  - 全库只读盘点（权限、软链、空目录、魔数嗅探、损坏/伪装/无文本扫描件识别），同步产出 `corpus_inventory.json`、`metadata_catalog.csv`、`directory_tree.txt`、`SHA256SUMS.txt` 与 `exceptions_and_recovery.json`，覆盖文件类型、元数据、目录层级、重复文件、版本差异、权限与来源六大维度；
-  - **坐标保真结构化分块**：PDF 按 `page + paragraph_index` 切分（低文本页自动触发 `pdftoppm + tesseract` OCR 并标 `ocr_derived`，无 OCR 时诚实登记 `ERR_SCANNED_NO_TEXT`）；Markdown/TXT/LaTeX 精确记录 `section + paragraph_index + line_range`；CSV/JSON/BibTeX/OOXML（纯 stdlib 解析 `.docx/.xlsx/.pptx`）记录 `sheet/row/slide/paragraph` 坐标；
-  - **双层去重与四信号版本 DAG**：按 `P1 行政版本备注 > P2 文档内部版本/日期 > P3 文本差异 > P4 文件名/mtime` 给每份文件打上 `canonical_current`、`superseded`、`draft_or_preprint`、`fork_conflict`、`exact_duplicate_alias` 标签；
-  - **离线多信号双池混合检索**（由 `templates/retrieval_config.json` 驱动）：中英文双语分词（词元 + 中文单/双字切分）+ Okapi BM25 + 精确技术锚点（DOI、项目编号、带单位数值/小数）+ 路径/别名加权，**同时检索现行池、历史/淘汰池与行政备注池**，自动发出三类预警：`version_supersession_overlap`、`access_or_format_blocked`、`low_evidence_abstention_candidate`；同时支持 `--query "..."` 随时追检；
-  - 输出早期诚实 `result.json`、`evidence_index.json`、`retrieval_trace.jsonl` 与结构化证据简报 `/app/work/qa_dossier.md`。
-- **Stage 2（论断级问答综合）**：Agent 审阅 `qa_dossier.md`（必要时调用 `--query` 或直读源文件），撰写 `/app/work/grounded_answers.json`，将每题拆为原子 `claims[]`，逐条绑定原文逐字摘录（`verbatim_quote`）与精确坐标，并严格采用 **5 级不确定性状态**：`supported`、`partially_supported`、`conflicting_evidence`、`insufficient_or_absent`、`blocked_by_access_or_format`。
-- **Stage 3（`scripts/verify_and_finalize_qa.py` + 独立 `replay_qa.py`）**：自动回填每条引用的权威 `sha256_prefix` 与 `version_status`，渲染可读报告 `qa_report.md` 与最终 `result.json`，执行 **8 道确定性门禁**：
-  - `G1` 必需产物齐全；`G2` 全库零静默跳过；`G3` 全部问题覆盖且状态合法；
-  - **`G4` 程序化原文回链核验**：重新打开每个被引用文件，核对磁盘 SHA-256，并在声明的 `page`/`paragraph_index`/`line_range` 处校验 `verbatim_quote` 真实存在，直接拦截 `QUOTE_NOT_FOUND` 与 `COORD_MISMATCH`；
-  - **`G5` 版本卫生门禁**：禁止把已 `superseded`/`draft` 文件冒充 `primary_evidence`（历史对比须显式标 `historical_comparison`）；
-  - `G6` 拒答/受限/冲突诚实性校验（强制填写 `missing_evidence`、`searched_scope`、`blocked_files`、`recovery_action` 或双边引用）；
-  - `G7` 论断—引用 1-to-1 覆盖；`G8` `result.json` 与 `case.json` `output_contract` 合规。
+### 1. 四阶段确定性优先架构
+- **核心设计原则**：Contract-First（统一解析 `/input/case.json` 与 `/input/task.md` 全部问题与中英文祈使检索指令，生成碰撞安全的全局唯一 `question_id` 并落盘 `kb_contract_snapshot.json` 供独立重放复核）、纯 Python 3.9+ 标准库离线运行（零外部 API 依赖）、动态探测容器预装 PDF/OCR 工具且受统一单调时钟 120s `OCRBudget` 约束。
+- **Stage 1（通读工单与契约）**：完整审阅 `/input/case.json` 与 `/input/task.md`，锁定 `case_id`、`output_contract` 必填字段与类型、必交文件、全部提问/检索项与版本权限口径。
+- **Stage 2（`scripts/kb_index_and_retrieve.py`，单命令完成全库审计、坐标建库与 5 池检索）**：
+  - **只读盘点与安全防线**：4 元组权限模型（root 下仍拦截 `chmod 000`）、`/input` 软链越界隔离、魔数嗅探、严格 PDF `%%EOF` 截断检测、按 `(sha256, detected_kind, is_corrupt, is_empty)` 隔离的解析缓存与 120s 全局 OCR 预算；同步产出 `corpus_inventory.json`、`metadata_catalog.csv`、`directory_tree.txt`、`SHA256SUMS.txt` 与 `exceptions_and_recovery.json`。
+  - **双文本坐标保真索引（`E0001...`）**：每个证据单元将真实原始记录保存在 `raw_text`（绝不向 CSV/XLSX `raw_text` 前置表头破坏物理行号），表头上下文仅放入检索用 `normalized_search_text`；PDF 优先调用容器解析器，纯 Python 降级路径解析 `/Type /Page` → `/Contents` 对象映射（无法确定物理页映射时显式标记 `approximate_page_mapping` 并禁止冒充严格核验页码）；CSV/TSV 使用标准 `csv.reader` 精确映射物理行号；XLSX 解析真实工作表名、XML `<row r="N">` 与 `c@r` 稀疏列坐标。
+  - **偏序版本与别名 DAG**：解析 Markdown 列表/表格、CSV/TSV、多数组 JSON 与 XLSX 行政版本备注和别名表（含否定语境过滤、显式 `mark_canonical` 优先于 P2、同字节行政替代优先存储代表、成环自动降级为 `fork_conflict` 且不伪造边）。
+  - **去重 5 池混合检索（由 `templates/retrieval_config.json` 驱动）**：精确副本与不可读/损坏文件不进入 BM25 词频统计；结合双语桥接词元、精确技术锚点与别名转发，分别检索 **`current` / `historical` / `conflicting` / `administrative` / `blocked`** 五个独立池（含 `no_text` 与 `partial_scanned_no_text`）；生成保留真实换行的 `qa_dossier.md`（带显式截断提示）、早期 `partial` 检查点 `result.json`，并提供 `--query` 与支持 `--offset`/`--limit`/`--max-chars` 分页的 `--read-doc`。
+- **Stage 3（基于 `evidence_id` 的论断级综合）**：Agent 审阅 `qa_dossier.md` 并撰写 `/app/work/grounded_answers.json`，将每题拆解为原子 `claims[]`，引用 `evidence_id + citation_role + quote_anchor`，并严格采用 5 级支持状态（`supported`、`partially_supported`、`conflicting_evidence`、`insufficient_or_absent`、`blocked_by_access_or_format`）。
+- **Stage 4（`scripts/verify_and_finalize_qa.py` + 独立 `replay_qa.py`）**：
+  - 由脚本根据 `evidence_id` 与 `quote_anchor` 程序化装配完整权威引文（保持 XLSX `sheet+row+cell_range` 不被文本行逻辑改写、拦截截断数字或负号的锚点、归一化匹配时按字符映射还原真实原始子串）；
+  - 保护核心系统字段（`case_id`、`status`、`answers`、`summary`、`artifacts`、`verification`）不被 `contract_field_values` 覆盖；先以 `status="partial"` 落盘临时结果，再执行 **8 道严格确定性门禁**：
+    - `G1` 必需产物与必交文件齐全；`G2` 全库零静默跳过、`SHA256SUMS` 完整、`version_lineage` 覆盖与 DAG 无环；`G3` 全部工单问题覆盖且结构合法；
+    - **`G4` 类型强坐标 + 统一解码（UTF-8/GB18030/UTF-16）+ 精确版本标签 + 12 位哈希前缀 + 原文逐字回链核验**；
+    - **`G5` 合法引用角色枚举 + 版本卫生门禁**（禁止 `superseded`/`draft`/`obsolete`/`fork_conflict` 冒充 `primary_evidence`；非历史问题 `supported` 必须含现行主证据）；
+    - **`G6` 类型安全 5 级状态与独立冲突诚实性门禁**（`conflicting_evidence` 强制 ≥2 条独立证据，拦截同 ID 子串切片伪冲突；`blocked_files` 强制校验真实存在且未索引）；
+    - **`G7` 角色隔离的科学数值/量纲核验**（支持千分位、科学记数法、`±` 误差、数值区间、复合单位及大小写敏感 `mM`/`mm`；现行论断仅由现行主引文背书，绝不混入 `historical_comparison` 数值；拦截纯文字引文支撑数值论断及同单位矛盾）；
+    - **`G8` `result.json` 与 `qa_answers.json` 一致性、`kb_contract_snapshot.json` 契约合规及诚实终态**（存在任何阻塞、零索引块、零问题或门禁失败时强制保持 `"partial"`）。
 
 ### 2. 适用条件与明确边界
-- **适用场景**：含历史版本、别名、行政版本备注、混合格式（PDF/Office/MD/表格）与访问异常的科研知识库问答与可审计复核。
-- **不适用/限制说明**：离线检索基于词法 BM25 + 双语切分 + 技术锚点（不调用外部向量 API），同义改写需由 Agent 结合 `--query` 补充；无法读取无权限或加密文件，相关问题如实返回 `blocked_by_access_or_format`；无文本扫描件依赖容器 OCR 工具。
+- **适用场景**：含多版本演化、重命名/跨语言别名、行政版本备注、混合文档（PDF/XLSX/DOCX/MD/CSV/GB18030）与访问故障的科研知识库问答与可审计复核。
+- **已知限制**：
+  - 离线检索基于去重词法 BM25 + 轻量双语桥接 + 技术锚点 + 别名转发（不依赖外部向量 API），跨学科同义改写需结合 `--query` 与 `--read-doc`；
+  - 无法解密加密 PDF 或绕过操作系统权限拒绝，相关问题诚实返回 `blocked_by_access_or_format`；
+  - 无文本层扫描 PDF 依赖容器预装 `pdftoppm + tesseract`（受 120s 预算保护）；
+  - Gate G7 对显式数值与同量纲/复合单位矛盾提供确定性拦截，跨单位复杂换算仍需 Agent 审慎核对并注明 `unit_conversion_note`。
 
 ---
 
-## 三、好效果：本地对抗验证、负对照门禁测试与基线对照（本地自测，非官方隐藏案成绩）
+## 三、好效果：自包含离线验证包（`eval_kit/`）实测结果（本地合成夹具，非官方隐藏案成绩）
 
-> 说明：官方 3 个固定隐藏案例评测与无 Skill 基线对照由平台统一运行，本节仅记录在本地 21 条目多版本对抗知识库（覆盖 5 类典型问题：`Q1` 跨版本+`FINAL_v3` 误导文件名陷阱、`Q2` 真实多页 PDF 第 2 页精确数值定位、`Q3` 无裁决版本分叉冲突、`Q4` 库内完全无依据问题、`Q5` 指向 `chmod 000` 不可读文件问题）上的可复现本地验证结果。
+> 说明：本地合成夹具用于验证确定性解析、检索、产物生成和指定门禁规则。答案草稿由测试代码构造，未包含真实 Agent 推理过程。检索与验证指标由 `PYTHONDONTWRITEBYTECODE=1 python3 eval_kit/evaluate.py` 从运行产物实算，未在朴素基线中实现的能力单独标注为 `not_implemented_in_naive_baseline`。正式质量增益与效率增益以平台 Harbor 对照评测为准。
 
-| 评估项（本地 5 类对抗问答 + 4 项负对照注入） | 朴素基线（无版本过滤/无回链门禁） | 本 Skill（`research-kb-grounded-qa`） |
+### 1. 同夹具局部指标对照（朴素脚本 vs. 本 Skill v2.0.1）
+
+| 实测维度（由 `eval_kit/evaluate.py` 从运行产物实算；合成夹具含预期受限文件，最终业务状态诚实为 `partial` + `8/8` 门禁） | 朴素基线（无版本过滤/无别名转发/无门禁） | 本 Skill v2.0.1（`research-kb-grounded-qa`） |
 |---|---:|---:|
-| 跨版本+`FINAL_v3` 陷阱题（Q1）版本判定 | 误用旧版 `650 °C`（按 mtime/FINAL） | **准确采纳现行版 `740 °C` 并标注旧版替代关系** |
-| PDF 第 2 页精确坐标定位（Q2） | 易漏页码或误报页码 | **精确命中 `page:2, paragraph:1` 并原文逐字核验通过** |
-| 版本分叉冲突题（Q3） | 易单边臆选 | **自动预警 `fork_conflict` 并列双边原文引用** |
-| 库内无依据题（Q4） | 易过度推断或拒答无检索范围 | **自动触发 `low_evidence` 预警，诚实拒答并列出缺失项与已查范围** |
-| 权限受限文件题（Q5） | 静默跳过或猜内容 | **自动触发 `access_or_format_blocked` 预警，准确定位 `restricted_assay_results.txt` 与恢复指令** |
-| 引用逐字回链核验通过率 | 0/5（无程序化校验） | **5/5（100% 程序化核验，8/8 门禁 PASS，耗时 0.21s）** |
-| 4 项负对照注入拦截（编造引文 / 错报页码 / 误引淘汰版 / 空白拒答理由） | 无拦截 | **4/4 全部精准拦截（Gate G4/G5/G6 分别报错定位）** |
+| 跨版本 + `FINAL_v3` 命名陷阱题（Q1）采纳正确现行版 | `false` | **`true`** |
+| 跨语言 + 别名表转发命中 PDF 证据（`B08`） | `false` | **`true`** |
+| XLSX 稀疏表格解析真实 XML `<row r="20">` 与 `locator`（`B09`/`B12`） | `not_implemented_in_naive_baseline` | **`true`（`sheet:CatalystRuns, row:20 (A20:C20)`）** |
+| 版本分叉冲突独立成池、不污染现行池 | `not_implemented_in_naive_baseline` | **`true`** |
+| 程序化原文回链核验通过率 | `not_implemented_in_naive_baseline` | **`7/7`（8/8 门禁 PASS）** |
+| 科学数值/量纲矛盾自动拦截（`B01`/`B13`/`B14`） | `not_implemented_in_naive_baseline` | **`true`** |
+| 全部 5 级不确定性状态端到端验证 | 未覆盖 | **5/5 全部通过** |
+| 3 次干净目录连续运行核心答案/引文确定性校验 | 未保证 | **`true`（3/3 完全一致；本地确定性脚本链路耗时 ~0.33s，不含真实 LLM 推理）** |
 
-通过将坐标建库、版本去重、双池检索与原文回链核验全面确定性化，本 Skill 既显著节省 Agent 轮次与人工核对成本，又在源头上杜绝引用幻觉与版本错用。
+### 2. 16 项负对照与边界回归（`B01–B16`，16/16 全部 PASS）
+- **核心门禁回归（`B01–B10`）**：`B01` 数值矛盾拦截；`B02` 错误 `version_label` 报 `VERSION_LABEL_MISMATCH`；`B03` 正确版本下 PDF 缺 `page`/`paragraph_index` 精准拦截；`B04` 文本行号差 1 行（`L8→L7`）严格原始行拦截；`B05` 同 `evidence_id` 重复/子串切片伪冲突拦截；`B06` `partially_supported` 零引用拦截；`B07` 多数组同名 `Q1` 唯一化与全覆盖；`B08` 中文别名召回英文 PDF；`B09` XLSX 真实 `<row r="20">`；`B10` 重跑零残留字段与失败降级 `partial`。
+- **发布前新增深度回归（`B11–B16`）**：`B11` CSV 第 2 行与 GB18030 中文文件经推荐 `evidence_id` 接口 8/8 直通；`B12` XLSX 第 20 行终态 `sheet/row/cell_range/locator` 完全一致且空白第 1 页 PDF 精确映射第 2 页并保留 `°C`；`B13` 角色隔离 G7 拦截现行答案篡改为旧版 `650 °C`、拦截截断负号 `−740 °C → 740 °C` 及纯文字引文支撑 `999 °C`；`B14` 科学记数法（`1.2e-2 mV` ↔ `0.012 mV`）、千分位（`1,200 mg` ↔ `1200 mg`）、`±`（`20 ± 1 °C`）与区间（`25–30 °C`）零误杀，同时拦截 `mg/mL → mg` 量纲错误与指数矛盾；`B15` 混合工单（JSON + 中英文祈使句 + 短问句）完整登记且独立 `replay_qa.py` 与 Stage 4 一致拦截缺失定制字段；`B16` 保护系统键不被覆盖、列表型 `missing_evidence` 零崩溃、虚构 `blocked_files` 拦截、零索引块语料诚实保持 `partial`。

@@ -11,11 +11,11 @@
     "finalized_at": { "type": "string" },
     "summary": {
       "type": "object",
-      "required": ["total_discovered", "accounting", "families_count", "exceptions_count"]
+      "required": ["total_discovered", "accounting", "logical_documents", "exceptions_count"]
     },
     "artifacts": {
       "type": "object",
-      "required": ["library_root", "directory_tree", "manifest", "metadata_catalog_json", "metadata_catalog_csv", "version_lineage", "sha256sums", "exceptions_and_recovery", "archive_handover_card", "operation_log", "replay_verifier"]
+      "required": ["library_root", "directory_tree", "manifest", "metadata_catalog_json", "metadata_catalog_csv", "version_lineage", "sha256sums", "exceptions_and_recovery", "archive_handover_card", "search_results", "repair_actions", "requirement_coverage", "operation_log", "handover_report", "verification_report", "replay_verifier"]
     },
     "sources": { "type": "array", "items": { "type": "string" } },
     "uncertainty": { "type": "array" },

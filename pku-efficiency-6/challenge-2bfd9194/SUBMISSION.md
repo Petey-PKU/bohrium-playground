@@ -1,51 +1,53 @@
-# 作品说明：`research-library-steward`（科研资料入库、版本管理与归档 Skill）
+# 作品说明：`research-library-steward` v2.0.1（科研资料入库、版本管理与归档 Skill）
 
 ## 一、好任务：解决什么真实问题，为什么值得做
 
-科研课题结题、论文复现与团队交接中，资料库往往混杂着原始仪器数据、真实 PDF 论文/报告、Office 表格与文档、扫描件、伴随元数据表、行政版本备注、跨目录改名副本以及历史修订稿。现实痛点与现有基础 Agent 的典型断链集中在五处：
+真实科研资料库修复与交接工单往往包含多格式文件（PDF、OOXML、Markdown、表格、压缩包）、改名副本与别名登记表、行政版本备注（administrative version notes）、有瑕疵的伴随元数据、需要恢复的搜索与索引操作，以及权限与损坏异常。基础 Agent 在此类场景中的典型短板包括：
 
-1. **只给建议不动手或静默跳过**：面对无权限目录（`chmod 000`）、坏软链、截断/损坏 PDF、伪装扩展名（HTML 改名 `.pdf`）、中文与特殊字符文件名、含路径穿越成员的压缩包时，基础 Agent 常静默跳过却报告“全部完成”。
-2. **按文件名覆盖导致版本链断裂**：不同目录下的同名文件直接覆盖，或者仅凭文件名中的 `FINAL_v3` 或文件系统 `mtime` 判定最新版本，忽略真实的行政版本备注与文档内部修订号。
-3. **重复与别名识别失真**：只按文件名去重，无法识别字节相同但已改名的 SHA-256 精确副本，也无法区分文本等价但格式/排版不同的内容别名。
-4. **元数据靠文件名臆造**：作者、年份、标题、DOI 或项目号凭文件名猜测，甚至盲从错误的伴随标签而无视真实 PDF/原文件正文。
-5. **过程不可复跑核验**：移动文件后不保留入库前后双向 SHA-256 校验、操作日志与独立复核脚本，半年后接手者无法确认资料完整性与现行版本。
-
-本题将“盘点—入库—去重—版本图构建—元数据出处登记—归档交接—独立复跑核验”固化为可复用、确定性优先的 Agent Skill，直接把最易出错且不可审计的科研杂活变成可验证工程闭环。
+1. **只靠文件名或 mtime 判版本**：误把名为 `FINAL_v3` 或修改时间较新的旧稿当现行版本，或将行政换名/同字节重新登记过度推断为论文出版修订；
+2. **忽略工单真实要求与假完成**：对 `output_contract` 中必填字段敷衍占位、覆盖系统字段、或对无权限（`chmod 000`）、坏软链、越界软链、截断 PDF（保留 `endobj` 但缺 `%%EOF`）静默跳过；
+3. **覆写后磁盘与清单脱节**：模型语义改判后仅改 JSON 不重构磁盘目录与校验和，或在三节点反转时在版本图中产生环或残余边；
+4. **科学语义被粗暴归一化抹掉**：去标点归一化将 `+0.12 mV` 与 `-0.12 mV` 误判为内容等价，或用截断材料/归档目录清单做全文去重；
+5. **无法独立复核**：缺少同权限边界的独立重扫输入盘点、别名指针双哈希校验与可复跑验证脚本。
 
 ---
 
-## 二、好作品：方案设计、关键流程、输入输出与适用条件
+## 二、好作品：v2.0.1 架构、核心流程与适用边界
 
-### 1. 三段式架构（确定性引擎 + LLM 语义精修 + 8 门禁独立核验）
-- **核心设计原则**：Contract-First（动态解析 `/input/case.json` 与 `/input/task.md` 的 `case_id` 和全部 `output_contract` 字段，先写早期诚实骨架）、纯 Python 3.9+ 标准库核心零外部硬依赖、运行时自动探测容器预装工具（`fitz`/`pypdf`/`pdftotext`、`pdftoppm+tesseract` OCR、内置纯 stdlib OOXML 解析器）。
-- **Stage 1（`scripts/steward_engine.py`，1 条命令 <1 秒完成底层重活）**：
-  - 只读 `lstat` 全量盘点（绝不修改 `/input`），记录权限、坏/环软链、空目录、真实魔数与扩展名不符、带 zip-slip 与体积上限防护的压缩包安全展开；
-  - 真实内容与嵌入式元数据抽取，并与伴随 CSV/JSON/BibTeX 交叉核对：**每个非空字段强制附带 `{value, source_file, source_locator, method, confidence}`，正文事实优先于错误标签，缺失留 `null` 并注明 `missing_reason`**；
-  - **双层内容身份去重**：区分 SHA-256 精确副本（写入 `.alias.json` 指针避免冗余）与 NFKC 规范化文本等价别名；
-  - **四信号融合版本有向图（DAG）**：严格按 `P1 行政版本备注/清单 > P2 文档内部版本/日期/草稿标记 > P3 结构化 diff > P4 文件名/mtime` 裁决，显式标注 `canonical_current`、`superseded`、`draft_or_preprint`、`fork_conflict`，文件名与内容/备注冲突时触发 `WARN_FILENAME_CONTRADICTS_CONTENT`；
-  - 无损物化目录树至 `/app/output/library/`（同名冲突以 `__{sha256[:8]}` 消歧绝不覆盖），对每个落盘文件做**入库前后双向 SHA-256 校验**，生成 `SHA256SUMS.txt`、`manifest.json`、`metadata_catalog.json/.csv`、`version_lineage.json`、`directory_tree.txt`、`exceptions_and_recovery.json`、`archive_handover_card.json`、`operation_log.jsonl`、早期 `result.json` 以及供 Agent 语义复核的 `/app/work/llm_review_digest.md`。
-- **Stage 2（Agent 语义精修）**：Agent 阅读 `/input/case.json`、`/input/task.md` 与 `llm_review_digest.md`，聚焦自然语言行政备注裁决、复杂别名/元数据修正与定制 `output_contract` 字段，按标准格式写入 `/app/work/llm_overrides.json`。
-- **Stage 3（`scripts/finalize_and_verify.py` + 独立 `replay_verify.py`）**：合并经核实的覆盖项，生成 `handover_report.md` 与最终 `result.json`，执行 **8 道确定性门禁**：`G1` 必需产物齐全、`G2` **100% 文件守恒（零静默跳过）**、`G3` 磁盘 SHA-256 逐一重验、`G4` 版本 DAG 无环校验、`G5` 元数据出处完整性、`G6` 异常诚实性（存在未解错误或分叉冲突时诚实报 `partial`）、`G7/G8` `result.json` 与 `case.json` `output_contract` 全字段合规。
+### 1. 四阶段单一终态架构（工作流与代码事实严格一致）
+1. **Stage 1（先读完整工单）**：完整阅读 `/input/case.json` 与 `/input/task.md`，识别全部 `output_contract` 必填字段与类型、必交文件、目录/命名/权限约束、全部搜索/提问任务（中英文问句与祈使指令去重避碰）与解压限制（`scripts/workorder.py`）。
+2. **Stage 2（纯只读盘点、身份分析与增量检查点：`scripts/steward_engine.py`）**：
+   - **不提前物化磁盘目录**；按 Checkpoint 0（工单）→ Checkpoint 1（盘点）→ Checkpoint 2（抽取与分析）原子写入诚实的早期 `partial` `result.json`；
+   - 四元组权限审计（`posix_mode` / `declared_access_policy` / `effective_readability` / `authorized_for_disclosure`，在 `root` 环境下亦能拦截 `chmod 000` 文件与目录）、软链严格限制在 `/input` 内、ZIP-slip 防护、统一单调时钟 120s OCR 预算与按 `(sha256, detected_kind, is_corrupt, is_empty)` 隔离的抽取缓存；
+   - **四实体身份与偏序版本模型（`scripts/library_identity.py`）**：拆分 `document_id`、`file_id`、`content_id`、`alias_id`；解析 Markdown 列表/表格、CSV/TSV（支持引号换行）、完整多数组 JSON（不回落散文误扫）、平衡花括号 BibTeX、XLSX 真实工作表与 `<row r>` + `c@r` 稀疏列；精确路径与唯一 basename 分离避免跨目录伴随表污染；保留行政偏序、显式 `mark_canonical` 优先于 P2、同字节行政替代优先选定行政现行存储代表、孤立作废与未决分叉置 `canonical_file_id = null`；保留科学符号（`+ - < > = % ±`）并由独立资格字段保护内容等价去重；
+   - 输出逻辑文档信息卡 `/app/work/review_digest.md`（带显式截断与分页提示）、待裁决队列 `/app/work/review_queue.json`，并提供 `--read-doc --offset --max-chars` 与零假命中别名转发 `--query`。
+3. **Stage 3（语义审查与裁决）**：Agent 审阅真实原文与行政备注，提交 `/app/work/reviewed_decisions.json`（显式声明 `review_completed: true`、支持三节点反转自动消环、歧义裁决、带真出处和值落盘校验的元数据裁决及工单定制字段）。
+4. **Stage 4（单一终态同分区原子重建 + 8 门禁独立验收：`scripts/finalize_and_verify.py` & `scripts/replay_verify.py`）**：
+   - 保护系统字段（`case_id`、`status`、`summary`、`artifacts` 等）不被定制字段覆写；严格校验元数据覆写来源文件存在、定位符有效且**拟写入值本身**落盘于原文引文；
+   - 在 `/app/output/` 同文件系统内临时目录物化（避免 `EXDEV`；复制失败时不覆盖已有有效归档；绝不扩大 `0600` 权限），精确副本写入双哈希 `.alias.json`，先落盘全部业务产物与 `workorder_contract.json` 快照，再核算 `requirement_coverage.json` 并运行 **8 门禁独立验证**（含 root 一致权限边界重扫 `/input`、原件 SHA-256 抽核、完整 `SHA256SUMS.txt` / CSV / `version_lineage.json` 集合对账），全部通过且无未解阻塞后才将 `result.json["status"]` 锁定为 `"completed"`。
 
 ### 2. 适用条件与明确边界
-- **适用场景**：多格式科研资料库修复、课题结题归档、含别名/重复副本/行政版本备注/权限与损坏异常的批量文件治理。
-- **不适用/限制说明**：无法解密带密码 PDF（`ERR_PDF_ENCRYPTED`）或绕过操作系统权限拒绝（`ERR_PERMISSION_DENIED`），均如实记录并给出恢复步骤；无文本层扫描件依赖容器预装 `pdftoppm+tesseract`，缺失时诚实标记 `ERR_SCANNED_NO_TEXT`；压缩包安全展开限定单层与 100 MB 解压上限；不访问任何外部私有账号或云盘。
+- 仅依赖 Python 3.9+ 标准库即可运行，自动探测容器内 `fitz`/`pypdf`/`pdftotext`/`pdftoppm+tesseract`；
+- 无法解密带密码 PDF 或绕过操作系统权限拒绝；截断材料（>80 页或 >5 MiB）、纯 Python PDF 近似降级提取及归档目录列表均不参与全文等价去重；绝不修改 `/input` 或虚构出版修订。
 
 ---
 
-## 三、好效果：本地对抗验证与朴素基线对照（均标注为本地自测，非官方隐藏案成绩）
+## 三、好效果：自包含离线验证包（`eval_kit/`）实测结果（本地合成夹具，非官方隐藏案成绩）
 
-> 说明：官方 3 个固定隐藏案例的正式评测与基础 Agent 白板对照由平台统一运行生成，本节仅报告本地合成 16 类对抗资料库（共发现 21 个托管条目，覆盖真实多页 PDF、扫描无文本 PDF、截断/伪装 PDF、OOXML `.docx/.xlsx`、中文特殊字符文件名、跨目录同名冲突、改名精确重复、排版重排内容别名、行政备注反驳 `FINAL_v3` 文件名+更新 mtime 陷阱、真实版本分叉冲突、错误伴随 CSV 标签、`chmod 000` 文件与目录、坏软链、空目录、含 `../../evil` 路径穿越成员的 ZIP）上的可复现本地自测结果。
+> 说明：本地合成夹具用于验证确定性解析、检索、产物生成和指定门禁规则，未包含真实 Agent 推理过程。检索与验证指标由 `PYTHONDONTWRITEBYTECODE=1 python3 eval_kit/evaluate.py` 从运行产物实算，未在朴素基线中实现的能力单独标注为 `not_implemented_in_naive_baseline`。正式质量增益与效率增益以平台 Harbor 对照评测为准。
 
-| 评估项（本地 21 条目对抗套件） | 朴素基线（按文件名/mtime 整理） | 本 Skill（`research-library-steward`） |
+### 1. 同夹具局部指标对照（朴素文件名/mtime 脚本 vs. 本 Skill v2.0.1）
+
+| 评估指标（本地合成多格式对抗资料库；本夹具含预期权限/损坏/冲突异常，最终业务状态诚实为 `partial` + `8/8` 门禁） | 朴素基线（文件名/mtime） | 本 Skill v2.0.1（从运行产物实算） |
 |---|---:|---:|
-| 跨目录同名文件覆盖次数 | 1 次（静默覆盖） | **0 次**（哈希后缀消歧，双份保留） |
-| 无权限/坏软链静默跳过数 | 2 个（静默丢失） | **0 个**（100% 文件守恒，11 条异常/10 类错误码全记录） |
-| 改名精确副本 / 内容等价别名检出 | 0 / 0 | **1 / 1**（精确副本 `.alias.json` 指针去重） |
-| `FINAL_v3`+新 mtime 陷阱下现行版本判定 | 错误（误选旧版） | **正确**（行政备注与内部版本胜出，触发 `WARN_FILENAME_CONTRADICTS_CONTENT`） |
-| 版本分叉冲突识别 | 未检出 | **准确检出**（归入 `conflicts_review/`） |
-| 损坏/伪装/空文件隔离与 zip-slip 拦截 | 0 个隔离 / 未拦截 | **3 个隔离 + zip-slip 阻断**（安全成员正常展开） |
-| 错误伴随 CSV 标签与真实 PDF 正文冲突 | 盲信错误标签（2019） | **保留真实 PDF 元数据（2025）并记录冲突** |
-| 独立 8 门禁校验 + 1 字节篡改检测 + 幂等复跑 | 无校验 | **8/8 PASS · 篡改 100% 检出 · 重复运行 SHA256SUMS 完全一致 · 耗时 0.17s** |
+| 跨目录同名文件覆盖次数 | 1 | **0**（哈希后缀消歧） |
+| 不可读/坏链静默跳过数 | 2 | **0**（独立重扫 `/input` 100% 守恒） |
+| `FINAL_v3`+新 mtime 陷阱现行版判定 | 错误 | **正确**（行政备注胜出） |
+| 损坏/伪装/空文件隔离数（含 `endobj` 截断 PDF） | 0 | **3**（严格 `%%EOF` 检测） |
+| 别名转发搜索命中数（2 条别名查询，均验证 `alias_matched` 非空） | `not_implemented_in_naive_baseline` | **2 / 2** |
+| ZIP-slip 路径穿越阻断 / 偏序保持 / 科学正负号保持 | `not_implemented_in_naive_baseline` | **全部保持 (`true`)** |
+| 8 门禁独立复核 & 3 次干净目录确定性校验 | 无校验 | **8/8 PASS · 3/3 核心事实一致**（本地确定性脚本链路耗时 ~0.98s，不含真实 LLM 推理） |
 
-该设计将繁重的文件系统审计、哈希校验、去重与版本图构建压缩至 1 条确定性命令完成，把 Agent 预算集中于语义复核，预期在平台 3 案例 × 3 重复评测中显著提升完成度、正确性、稳定性与使用增益。
+### 2. 16 项负对照与边界回归（`A01–A16`，16/16 全部 PASS）
+- **核心架构回归（`A01–A10`）**：`A01` 缺必填 `answers` 拒过 G7；`A02` 孤立作废无 canonical；`A03` 偏序不造假边；`A04` 版本反转后零环且磁盘/清单全同步；`A05` 多目录同名备注报 `ERR_AMBIGUOUS_BASENAME_REF`；`A06` 科学符号（`+0.12 mV` vs `-0.12 mV`）不误等价；`A07` 别名指针篡改 `{}` 被 G3 捕获；`A08` 含 `endobj` 缺 `%%EOF` 截断 PDF 隔离；`A09` 无依据元数据覆写拒收；`A10` 修复后别名搜索命中现行目标。
+- **发布前新增深度回归（`A11–A16`）**：`A11` 九文档精确 `F0009`/`DOC-009` 命中且不存在查询零假命中；`A12` 空答案 `{}`、manifest 指针、嵌套占位及篡改 `case_id` 全部拒收，同时放行合法文件名 `todo-list.csv` 与编号 `TBD-123`；`A13` 声明 `required_files` 时首次运行与二次重跑均一致获得 `completed + 8/8`；`A14` 同字节行政替代（`copy.txt supersedes a.txt`）与显式 `mark_canonical` 优先于 P2；`A15` 三节点反转自动消环且确认已有 `alias_of` 零重复边；`A16` 真实引文配虚构值（`Lin measured` 配 `Tube Furnace`）拒收，且伴随表 `x/a.txt` DOI 不跨目录污染 `y/a.txt`。

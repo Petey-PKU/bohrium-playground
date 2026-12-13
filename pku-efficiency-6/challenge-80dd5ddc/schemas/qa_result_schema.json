@@ -9,7 +9,7 @@
     "stage": { "type": "string" },
     "summary": {
       "type": "object",
-      "required": ["total_files_discovered", "total_chunks_indexed", "families_count", "questions_discovered", "exceptions_count"]
+      "required": ["total_files_discovered", "total_chunks_indexed", "logical_documents", "questions_discovered", "exceptions_count"]
     },
     "answers": {
       "type": "array",

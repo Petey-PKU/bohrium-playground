@@ -13,13 +13,18 @@
       "allow_filename_guess": false
     },
     "year": {
-      "description": "4-digit publication or document year",
-      "extraction_priority": ["content:date_field", "content:iso_date", "embedded_metadata:moddate", "companion_table"],
+      "description": "4-digit publication or document year (explicit content/companion only; never raw file timestamp)",
+      "extraction_priority": ["content:date_field", "content:iso_date", "companion_table"],
       "allow_filename_guess": false
     },
     "document_date": {
-      "description": "Explicit ISO or full date from document or embedded metadata",
-      "extraction_priority": ["content:date_field", "content:iso_date", "embedded_metadata:moddate", "embedded_metadata:creationdate"],
+      "description": "Explicit ISO or full date from document content or companion table",
+      "extraction_priority": ["content:date_field", "content:iso_date", "companion_table"],
+      "allow_filename_guess": false
+    },
+    "embedded_file_date": {
+      "description": "File creation/modification timestamp stored separately from publication date",
+      "extraction_priority": ["embedded_metadata:moddate", "embedded_metadata:creationdate"],
       "allow_filename_guess": false
     },
     "doi": {

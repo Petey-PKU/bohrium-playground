@@ -1,26 +1,29 @@
 {
-  "schema_version": "research-kb-retrieval-config/v1",
+  "schema_version": "research-kb-retrieval-config/v2",
   "bm25": {
     "k1": 1.5,
     "b": 0.75
   },
   "scoring_weights": {
     "exact_technical_anchor_bonus": 2.5,
-    "path_and_alias_overlap_bonus": 0.8,
+    "path_and_alias_overlap_bonus": 1.2,
     "query_term_coverage_bonus": 1.2
   },
   "dual_pool_limits": {
-    "top_k_canonical": 8,
+    "top_k_canonical": 6,
     "top_k_historical_superseded": 4,
-    "top_k_admin_notes": 3
+    "top_k_conflicting": 4,
+    "top_k_admin_notes": 4,
+    "max_chunks_per_file": 3
   },
   "abstention_thresholds": {
     "min_top_canonical_score": 2.0,
     "min_term_coverage_without_anchors": 0.25
   },
   "version_policy": {
-    "exclude_exact_byte_duplicates_from_scoring": true,
-    "surface_superseded_hits_for_conflict_detection": true,
+    "exclude_exact_byte_duplicates_from_bm25_stats": true,
+    "forward_aliases_to_logical_document": true,
+    "separate_conflicting_fork_pool": true,
     "require_explicit_flag_for_superseded_citations": true
   }
 }

@@ -1,85 +1,75 @@
 ---
 name: research-kb-grounded-qa
-description: "Answer scientific questions over multi-file, multi-version research libraries with SHA-256 deduplication, four-signal version resolution, page/paragraph/line evidence back-links, programmatic verbatim quote verification, and 5-tier honest uncertainty/abstention. Trigger for 科研知识库问答, 多文件检索, 带版本引用, 段落引用, 证据回链, 不确定性提示, library repair, searches/questions, or source-linked QA."
+description: "Answer scientific questions over multi-file, multi-version research libraries using stable evidence_id programmatic citation generation, clean deduplicated 5-pool hybrid retrieval with alias forwarding, strict coordinate/version/numeric 8-gate verification, and 5-tier honest uncertainty/abstention. Trigger for 科研知识库问答, 多文件检索, 带版本引用, 段落引用, 证据回链, 不确定性提示, library repair, searches/questions, or source-linked QA."
 ---
 
 # Research Knowledge Base Grounded QA (`research-kb-grounded-qa`)
 
-Deterministic-first Skill for version-aware scientific library auditing, coordinate-preserving indexing, multi-signal bilingual retrieval, claim-level source-linked QA, programmatic verbatim back-link verification, and honest abstention.
+Deterministic-first Skill for version-aware scientific knowledge base auditing, coordinate-preserving indexing (`evidence_id`), alias-forwarding 5-pool retrieval, programmatic citation assembly, strict 8-gate verification, and honest abstention.
 
-## Fast 3-Step Execution Protocol (Follow Strictly)
+## Mandatory 4-Stage Execution Order
 
-Always resolve `SKILL_DIR` first (default `/skills/weekly-skill`, or the directory containing this `SKILL.md`):
+Use direct absolute paths under `/skills/weekly-skill/scripts/` (do not rely on shell variables surviving across tool calls).
 
-```bash
-SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
-[ -d "$SKILL_DIR/scripts" ] || SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
-```
+### Stage 1 — Read Full Workorder & Question Scope FIRST
+1. Read `/input/case.json` and `/input/task.md` completely before indexing or answering.
+2. Inventory every question, search instruction, `output_contract` field, required file, version/date scope constraint, and permission restriction.
 
-### Step 1 — Audit Library, Build Version-Aware Coordinate Index & Retrieve Evidence (1 Command)
-Performs read-only inventory (permissions, symlinks, magic bytes, corrupt/scanned files), SHA-256 + normalized-text dedup, four-signal version DAG (reading administrative version notes), coordinate-preserving chunking (PDF page+paragraph + OCR cascade, MD/TXT/LaTeX section+paragraph+line_range, CSV/XLSX/DOCX/PPTX coordinates), dual-pool hybrid retrieval (canonical + superseded + admin notes), early `/app/output/result.json`, and `/app/work/qa_dossier.md`:
-
-```bash
-python3 "$SKILL_DIR/scripts/kb_index_and_retrieve.py" \
-  --input /input \
-  --work /app/work \
-  --output /app/output
-```
-
-*(Optional targeted follow-up search at any time during Step 2)*:
+### Stage 2 — Audit Corpus, Build `evidence_id` Coordinate Index & 5-Pool Retrieval (1 Command)
+Performs read-only audit (4-tuple permissions, symlink confinement to `/input`, strict PDF `%%EOF`, real XLSX `<row r>` & sheet names, SHA-256 cached extraction, 120s global OCR cap), partial-order administrative version & alias DAG, clean deduplicated BM25 with alias forwarding and bilingual query bridging across 5 separate evidence pools (`current`, `historical`, `conflicting`, `administrative`, `blocked`), atomic partial checkpoint `/app/output/result.json`, and `/app/work/qa_dossier.md`:
 
 ```bash
-python3 "$SKILL_DIR/scripts/kb_index_and_retrieve.py" \
-  --output /app/output \
-  --query "exact term, parameter, DOI, or alias"
+python3 /skills/weekly-skill/scripts/kb_index_and_retrieve.py --input /input --work /app/work --output /app/output
 ```
 
-### Step 2 — Synthesize Grounded Claim-Level Answers
-1. Read `/input/case.json` and `/input/task.md` completely to confirm ALL questions, library repair/index requirements, and `output_contract` fields.
-2. Read `/app/work/qa_dossier.md` carefully (including **Administrative Version Notes**, **Unreadable/Corrupt/Low-Text Files**, **Multi-Version Families**, and per-question retrieved canonical vs. superseded evidence packets).
-3. If any question needs deeper context or wasn't auto-extracted from prose in `task.md`, run `--query` or inspect the exact source file under `/input` directly. Never assume file content from filenames or erroneous domain labels.
-4. Write `/app/work/grounded_answers.json` strictly following the schema in Section 5 of `/app/work/qa_dossier.md` (also in `templates/qa_answer_template.json`):
-   - Break each answer into atomic `claims[]`, each mapped 1-to-1 to exact `citations[]` with **verbatim substrings** (`verbatim_quote`) copied unaltered from the source file and exact coordinates (`file_path`, `version_label`, `page` / `section` / `paragraph_index` / `line_range` / `locator`).
-   - Assign one of the 5 strict `support_status` values: `supported`, `partially_supported`, `conflicting_evidence`, `insufficient_or_absent`, `blocked_by_access_or_format`.
-   - Use `contract_field_overrides` inside `/app/work/grounded_answers.json` to populate any custom `output_contract` keys declared in `/input/case.json`.
+On-demand inspection & follow-up search helpers:
+```bash
+python3 /skills/weekly-skill/scripts/kb_index_and_retrieve.py --output /app/output --query "alias, English/Chinese term, parameter, or DOI"
+python3 /skills/weekly-skill/scripts/kb_index_and_retrieve.py --output /app/output --read-doc E0012 --offset 0 --max-chars 4000
+python3 /skills/weekly-skill/scripts/kb_index_and_retrieve.py --output /app/output --read-doc D0003 --page 2 --limit 20
+```
 
-### Step 3 — Finalize & Run Mandatory 8-Gate Citation Back-Link Verification
-Enrich SHA-256 & version metadata, render `/app/output/qa_report.md`, finalize `/app/output/qa_answers.json` and `/app/output/result.json`, and programmatically verify every single quote, coordinate, SHA-256, and version status against raw `/input` files:
+### Stage 3 — Synthesize Grounded Answers Using `evidence_id` (No Manual Coordinate Transcription!)
+1. Read `/app/work/qa_dossier.md` completely (check the Document Identity & Outline Map, unabridged Administrative Version Notes, and 5-pool retrieved evidence packets for EVERY question/search).
+2. If any question in `/input/task.md` uses different terminology or cross-lingual phrasing, issue targeted `--query` or `--read-doc` calls.
+3. Write `/app/work/grounded_answers.json` following Section 4 of `/app/work/qa_dossier.md`:
+   - Cover EVERY discovered question/search ID (and any additional requirements from `task.md`).
+   - Break answers into atomic `claims[]` and cite by **`evidence: [{"evidence_id": "E0012", "citation_role": "...", "quote_anchor": "short unique exact substring"}]`** — Stage 4 programmatically resolves authoritative `file_path`, `sha256_prefix`, `version_label`, `version_status`, `page`, `paragraph_index`, `line_range`, `sheet_name`, `row_number`, `locator`, and exact `raw_text` `verbatim_quote`!
+   - Select one of the 5 strict statuses: `supported`, `partially_supported` (MUST include BOTH cited claim(s) AND non-empty `missing_evidence`), `conflicting_evidence` (MUST cite ≥2 DISTINCT evidence items), `insufficient_or_absent` (MUST include `missing_evidence` + `searched_scope`), or `blocked_by_access_or_format` (MUST list real `blocked_files` + `recovery_action`).
+   - Populate any custom `output_contract` fields in `contract_field_values`.
+
+### Stage 4 — Programmatic Citation Resolution, Clean State Rebuild & Bounded 8-Gate Verification
+Resolves all `evidence_id` citations, rebuilds fresh `qa_answers.json`, `qa_report.md`, and `result.json` (zero stale fields), and runs the strict 8-gate back-link, coordinate, version, and numeric-consistency verifier BEFORE locking final `status`:
 
 ```bash
-python3 "$SKILL_DIR/scripts/verify_and_finalize_qa.py" \
-  --work /app/work \
-  --output /app/output
+python3 /skills/weekly-skill/scripts/verify_and_finalize_qa.py --work /app/work --output /app/output
 ```
 
-Also confirm standalone third-party replay:
-
+Confirm independent third-party replay against `/input`:
 ```bash
-python3 /app/output/replay_qa.py --output-dir /app/output --input-dir /input
+python3 /skills/weekly-skill/scripts/replay_qa.py --output-dir /app/output --input-dir /input
 ```
 
-**Do NOT finish until `citation_verification.json` reports `"overall_pass": true` (all gates passed, 100% of citations verified verbatim!).** If Gate G4 (`QUOTE_NOT_FOUND` / `COORD_MISMATCH`) or Gate G5 (unflagged `superseded` citation) fails, inspect the exact error, fix `/app/work/grounded_answers.json`, and re-run Step 3.
+**Post-Finalization Mechanical Check & Bounded Repair Rule**:
+1. After Stage 4, inspect `/app/output/result.json` directly: verify original `case_id`, final `status` (`completed` vs `partial`), every requested `output_contract` field, all `required_files`, and every original question/search item. A gate PASS alone does not prove semantic completeness.
+2. If any gate fails, inspect `failed_gates` and fix the root cause in at most 2–3 repair cycles. If the same deterministic failure repeats, stop retrying that operation, never fabricate evidence or weaken verification rules, and preserve the honest `partial` `/app/output/result.json` with explicit `uncertainty` and `citation_verification.json`.
 
 ---
 
-## Non-Negotiable Grounding, Version & Abstention Rules
-1. **Zero Hallucinated Citations**: Every `verbatim_quote` MUST exist verbatim at the declared `file_path` + `page`/`paragraph_index`/`line_range`. Gate G4 re-opens the source file to verify this deterministically.
-2. **Version Hygiene (`P1 Admin Notes > P2 Internal Markers > P3 Diff > P4 Filename/mtime`)**: Never cite a `superseded` or `draft_or_preprint` file as `primary_evidence` when a newer `canonical_current` version exists. If noting historical differences, cite canonical as `primary_evidence` and old version as `citation_role: "historical_comparison"`.
-3. **Dare to Abstain**: When the library has no direct basis for a question, explicitly declare `support_status: "insufficient_or_absent"`, state clearly that the knowledge base contains no evidence, and populate `missing_evidence` + `searched_scope`.
-4. **Access & Format Honesty**: When a relevant file exists by path/title/metadata but is permission-denied (`chmod 000`), corrupt, encrypted, or scanned without OCR text, declare `support_status: "blocked_by_access_or_format"`, list `blocked_files`, and specify `recovery_action`. Never invent contents from unreadable files.
+## Core Grounding & Verification Guarantees
+- **Type-specific mandatory coordinates**: PDF requires `page` + `paragraph_index`; text/Markdown requires exact raw `line_range` containing the quote (no ±1 slack); XLSX requires real `sheet_name` + XML `<row r>` row number.
+- **Version hygiene**: Never cite `superseded`, `draft_or_preprint`, or `obsolete_no_replacement` as `primary_evidence` (use `historical_comparison` for contrast, or `historical_target` when a question explicitly asks about an older version).
+- **Numeric/unit consistency**: Gate G7 flags contradictions between scientific quantities/units in `claim_text` and cited `verbatim_quote`s unless a `unit_conversion_note` is documented.
+- **Honest status**: If any verification gate fails or any corpus/answer blocker exists, `result.json["status"]` is guaranteed to remain `"partial"`, never `"completed"`.
 
-## Key Deliverables Produced Under `/app/output/`
-- `result.json` — Contract-complete top-level output (`case_id`, all `output_contract` fields, `status`, `summary`, `answers`, `artifacts`, `sources`, `uncertainty`, `change_records`, `verification`)
-- `qa_answers.json` & `qa_report.md` — Structured claim-level answers and readable citation report
-- `citation_verification.json` — Deterministic 8-gate back-link, coordinate & version-hygiene verification proof
-- `corpus_inventory.json`, `metadata_catalog.csv`, `directory_tree.txt`, `SHA256SUMS.txt`, `version_lineage.json`, `evidence_index.json` — Complete audited corpus, hashes & coordinate index
-- `retrieval_candidates.json`, `retrieval_trace.jsonl` — Reproducible retrieval scores & alerts per query
-- `exceptions_and_recovery.json`, `operation_log.jsonl`, `replay_qa.py` — Honest exception ledger and independent replay verifier
+## Deliverables Produced Under `/app/output/`
+- `result.json`, `qa_answers.json`, `qa_report.md`, `citation_verification.json`
+- `corpus_inventory.json`, `metadata_catalog.csv`, `directory_tree.txt`, `SHA256SUMS.txt`
+- `version_lineage.json`, `evidence_index.json`, `retrieval_candidates.json`, `retrieval_trace.jsonl`
+- `exceptions_and_recovery.json`, `operation_log.jsonl`, `replay_qa.py`
 
-## Included Reference Resources
-- Answer schema template: `templates/qa_answer_template.json`
-- Retrieval weights & abstention config: `templates/retrieval_config.json`
-- Output JSON schema: `schemas/qa_result_schema.json`
-- Citation grammar & 5-tier uncertainty spec: `references/citation_and_abstention_spec.md`
-- Exception & conflict playbook: `references/exception_recovery_playbook.md`
+## Bundled Templates, References & Self-Contained Verification Kit
+- Templates & schema: `templates/qa_answer_template.json`, `templates/retrieval_config.json`, `schemas/qa_result_schema.json`
+- Specifications: `references/citation_and_abstention_spec.md`, `references/exception_recovery_playbook.md`
 - Minimal illustrative example: `examples/minimal_example.md`
+- Self-contained synthetic evaluation kit (B01–B16 negative controls & regressions): `eval_kit/README.md`

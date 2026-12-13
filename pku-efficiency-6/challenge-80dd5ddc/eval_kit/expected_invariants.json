@@ -1,0 +1,22 @@
+{
+  "schema_version": "kb-qa-eval-invariants/v2.0.1",
+  "synthetic_notice": "Local synthetic regression suite only; not official benchmark data.",
+  "negative_controls": {
+    "B01": "True verbatim quote (740 °C) paired with contradictory numeric claim (999 °C) -> Gate G7 MUST fail.",
+    "B02": "True verbatim quote paired with wrong version_label ('v999') -> Gate G4 MUST fail with VERSION_LABEL_MISMATCH.",
+    "B03": "True verbatim quote from PDF with correct version_label but missing page/paragraph_index -> Gate G4 MUST fail for missing PDF coordinates.",
+    "B04": "Quote on L8 claiming line_range='L7-L7' -> Gate G4 MUST fail (strict raw-line verification).",
+    "B05": "conflicting_evidence duplicating or substring-slicing the same single evidence_id -> Gate G6 MUST fail (>=2 independent items required).",
+    "B06": "partially_supported with zero citations or empty missing_evidence -> Gate G6/G7 MUST fail.",
+    "B07": "questions[] and searches[] both declaring id='Q1' -> Parser assigns globally unique IDs; missing either fails Gate G3.",
+    "B08": "Chinese question + English PDF + alias-only target ('legacy_alias_cat740 比表面积') -> Alias forwarding + bilingual bridge recalls canonical PDF page 2.",
+    "B09": "XLSX file with blank row gap (row 1 + row 20) -> Extractor & assembled citation resolve real XML sheet_name + row_number=20 + cell_range.",
+    "B10": "Re-running Stage 4 with updated answers -> Fresh result.json rebuild leaves zero stale customized contract fields & downgrades status on failure.",
+    "B11": "CSV row-2 citation via recommended evidence_id + GB18030 Chinese file citation both pass 8/8 with exact line_range='L2-L2'.",
+    "B12": "XLSX Row 20 final assembled locator stays 'sheet:CatalystRuns, row:20 (A20:C20)' (no lines:L21-L21) & blank-page-1 PDF maps page 2 accurately with °C preserved.",
+    "B13": "Role-aware G7 rejects changing current claim to historical 650 °C even when historical_comparison is attached; rejects slicing '-740 °C' -> '740 °C'; rejects non-numeric quote backing numeric claim.",
+    "B14": "Scientific notation (1.2e-2 mV), thousands (1,200 mg), uncertainty (20 ± 1 °C), ranges (25–30 °C) pass G7 with zero false positives while mg/mL->mg unit mismatch and 9.9e-2 mV contradiction fail G7.",
+    "B15": "Mixed case.json + task.md imperatives + short Chinese question all discovered; missing custom required field caught identically by Stage 4 and standalone replay_qa.py.",
+    "B16": "Protected system keys (case_id, answers) cannot be overwritten; list-valued missing_evidence does not crash; ghost blocked_files rejected; zero-chunk corpus stays honest partial."
+  }
+}

@@ -1,66 +1,65 @@
 # Minimal Invocation Example `[ILLUSTRATIVE EXAMPLE / 最小示意示例 — 非正式测试案例]`
 
-> **Notice**: All filenames, hashes, and outputs below are synthetic illustrative examples demonstrating the CLI interface and output structure. They are NOT official benchmark cases or prepared formal answers.
+> **Notice**: All files, IDs, decisions, and outputs below are synthetic illustrative examples demonstrating the 4-stage v2.0.1 workflow. They are NOT official benchmark cases.
 
-## 1. Sample Input Layout (`/tmp/demo_input`)
+## 1. Sample Input Tree (`/tmp/demo_lib`)
 ```text
-/tmp/demo_input/
-├── case.json                   # {"case_id": "demo-lib-001", "output_contract": {"required_fields": ["inventory", "version_lineage", "exceptions"]}}
-├── task.md                     # Library repair workorder
-├── admin_version_notes.md      # "report_v2.md supersedes report_final_old.md; backup_copy.md is an alias."
-├── report_final_old.md         # Internal header: Version: v1.0, Date: 2025-03-01
-├── report_v2.md                # Internal header: Version: v2.0, Date: 2025-06-15
-├── backup_copy.md              # Exact SHA-256 duplicate of report_v2.md
-└── broken_scan.pdf             # Truncated corrupt PDF (missing %%EOF)
+/tmp/demo_lib/
+├── case.json                # {"case_id": "demo-001", "searches": [{"search_id": "S1", "query": "CAT-740"}], "output_contract": {"required_fields": ["case_id", "inventory", "answers"]}}
+├── task.md                  # Workorder instructions & rules
+├── admin_version_notes.md   # "protocol_v2.md supersedes protocol_FINAL_v1.md."
+├── protocol_FINAL_v1.md     # Old version with misleading FINAL filename
+├── protocol_v2.md           # Current canonical version (CAT-740 annealing protocol)
+└── copy_protocol_v2.md      # Exact SHA-256 byte duplicate of protocol_v2.md
 ```
 
-## 2. Exact Invocation Sequence
+## 2. Exact 4-Stage Invocation Sequence
 ```bash
-SKILL_DIR=/skills/weekly-skill
+# Stage 1: Read /tmp/demo_lib/case.json and /tmp/demo_lib/task.md completely
 
-# Stage 1: Deterministic read-only inventory, metadata, dedup, version DAG & materialization
-python3 "$SKILL_DIR/scripts/steward_engine.py" \
-  --input /tmp/demo_input \
-  --work /app/work \
-  --output /app/output
+# Stage 2: Pure read-only audit, 4-entity identity & partial-order DAG, early checkpoint
+python3 /skills/weekly-skill/scripts/steward_engine.py \
+  --input /tmp/demo_lib --work /app/work --output /app/output
 
-# Stage 2: Read /app/work/llm_review_digest.md (and /input/task.md)
-# Optionally write /app/work/llm_overrides.json for nuanced semantic adjudications
+# Optional on-demand paginated read or alias-forwarding search
+python3 /skills/weekly-skill/scripts/steward_engine.py --work /app/work --read-doc F0002 --offset 0 --max-chars 4000
+python3 /skills/weekly-skill/scripts/steward_engine.py --work /app/work --query "CAT-740" --limit 5
 
-# Stage 3: Finalize contract-complete result.json and run 8-gate deterministic verifier
-python3 "$SKILL_DIR/scripts/finalize_and_verify.py" \
-  --work /app/work \
-  --output /app/output
+# Stage 3: Write /app/work/reviewed_decisions.json (minimal valid example below)
 
-# Independent third-party replay check inside /app/output
-python3 /app/output/replay_verify.py --output-dir /app/output
+# Stage 4: Single-source-of-truth atomic materialization & 8-gate verification
+python3 /skills/weekly-skill/scripts/finalize_and_verify.py \
+  --work /app/work --output /app/output
+
+# Independent third-party replay check against /tmp/demo_lib
+python3 /app/output/replay_verify.py --output-dir /app/output --input-dir /tmp/demo_lib
+
+# Run self-contained synthetic evaluation kit (A01-A16)
+PYTHONDONTWRITEBYTECODE=1 python3 /skills/weekly-skill/eval_kit/evaluate.py
 ```
 
-## 3. Illustrative Output (`result.json` excerpt — EXAMPLE ONLY)
+## 3. Minimal Valid Stage-3 `/app/work/reviewed_decisions.json` (EXAMPLE ONLY)
 ```json
 {
-  "case_id": "demo-lib-001",
-  "status": "partial",
-  "stage": "stage3_finalized_and_verified",
-  "summary": {
-    "total_discovered": 5,
-    "accounting": {
-      "total_discovered": 5,
-      "ingested": 3,
-      "deduplicated_alias": 1,
-      "quarantined": 1,
-      "skipped_with_reason": 0,
-      "conservation_holds": true
-    },
-    "families_count": 3,
-    "exact_duplicate_groups": 1,
-    "exceptions_count": 1
+  "review_completed": true,
+  "version_decisions": [],
+  "resolved_ambiguities": [],
+  "metadata_decisions": {
+    "F0002": {
+      "instrument_or_source": {
+        "value": "Ar/H2 flow",
+        "source_file": "protocol_v2.md",
+        "source_locator": "L5",
+        "evidence_quote": "Annealing under Ar/H2 flow at 740 °C."
+      }
+    }
   },
-  "verification": {
-    "overall_pass": true,
-    "passed_gates": 8,
-    "total_gates": 8
-  }
+  "custom_target_paths": {},
+  "contract_field_values": {
+    "answers": [
+      {"query_id": "S1", "target": "protocol_v2.md", "summary": "Canonical CAT-740 annealing protocol."}
+    ]
+  },
+  "uncertainty_notes": []
 }
 ```
-Notice how `report_v2.md` is correctly ranked `canonical_current` over `report_final_old.md` (emitting `WARN_FILENAME_CONTRADICTS_CONTENT`), `backup_copy.md` is deduplicated via SHA-256 alias pointer, `broken_scan.pdf` is quarantined with `ERR_CORRUPT_FILE`, and `status` is honestly reported as `"partial"` because of the corrupt file.
