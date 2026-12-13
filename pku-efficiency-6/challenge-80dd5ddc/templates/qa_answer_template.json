@@ -1,0 +1,39 @@
+{
+  "answers": [
+    {
+      "question_id": "Q1",
+      "question": "Replace with exact question text",
+      "support_status": "supported",
+      "answer_summary": "Concise grounded answer citing exact file, version, and page/paragraph coordinate.",
+      "claims": [
+        {
+          "claim_id": "Q1-C1",
+          "claim_text": "Single atomic verifiable claim.",
+          "support_status": "supported",
+          "citations": [
+            {
+              "file_path": "relative/path/to/source_document.pdf",
+              "version_label": "v2.0",
+              "citation_role": "primary_evidence",
+              "page": 1,
+              "section": null,
+              "paragraph_index": 2,
+              "line_range": null,
+              "locator": "page:1, paragraph:2",
+              "verbatim_quote": "Exact verbatim substring copied from the referenced coordinate."
+            }
+          ]
+        }
+      ],
+      "version_notes": "State canonical version selected and note any superseded version differences.",
+      "uncertainty_and_gaps": {
+        "missing_evidence": null,
+        "searched_scope": ["relative/path/to/source_document.pdf"],
+        "blocked_files": [],
+        "recovery_action": null
+      }
+    }
+  ],
+  "contract_field_overrides": {},
+  "additional_uncertainty": []
+}

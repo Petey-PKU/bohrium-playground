@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ResearchKBGroundedQAResult",
+  "type": "object",
+  "required": ["case_id", "status", "summary", "answers", "artifacts", "sources", "uncertainty", "change_records"],
+  "properties": {
+    "case_id": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["completed", "partial", "failed"] },
+    "stage": { "type": "string" },
+    "summary": {
+      "type": "object",
+      "required": ["total_files_discovered", "total_chunks_indexed", "families_count", "questions_discovered", "exceptions_count"]
+    },
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["question_id", "question", "support_status", "answer_summary", "claims", "uncertainty_and_gaps"],
+        "properties": {
+          "support_status": {
+            "type": "string",
+            "enum": ["supported", "partially_supported", "conflicting_evidence", "insufficient_or_absent", "blocked_by_access_or_format"]
+          }
+        }
+      }
+    },
+    "artifacts": { "type": "object" },
+    "sources": { "type": "array", "items": { "type": "string" } },
+    "uncertainty": { "type": "array" },
+    "change_records": { "type": "array" },
+    "verification": {
+      "type": "object",
+      "properties": {
+        "overall_pass": { "type": "boolean" },
+        "passed_gates": { "type": "integer" },
+        "total_gates": { "type": "integer" },
+        "verified_citations": { "type": "integer" },
+        "total_citations": { "type": "integer" }
+      }
+    }
+  },
+  "additionalProperties": true
+}

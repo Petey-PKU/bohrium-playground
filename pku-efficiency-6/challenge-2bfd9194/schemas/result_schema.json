@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ResearchLibraryStewardResult",
+  "type": "object",
+  "required": ["case_id", "status", "summary", "artifacts", "sources", "uncertainty", "change_records"],
+  "properties": {
+    "case_id": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["completed", "partial", "failed"] },
+    "stage": { "type": "string" },
+    "generated_at": { "type": "string" },
+    "finalized_at": { "type": "string" },
+    "summary": {
+      "type": "object",
+      "required": ["total_discovered", "accounting", "families_count", "exceptions_count"]
+    },
+    "artifacts": {
+      "type": "object",
+      "required": ["library_root", "directory_tree", "manifest", "metadata_catalog_json", "metadata_catalog_csv", "version_lineage", "sha256sums", "exceptions_and_recovery", "archive_handover_card", "operation_log", "replay_verifier"]
+    },
+    "sources": { "type": "array", "items": { "type": "string" } },
+    "uncertainty": { "type": "array" },
+    "change_records": { "type": "array" },
+    "verification": {
+      "type": "object",
+      "properties": {
+        "overall_pass": { "type": "boolean" },
+        "passed_gates": { "type": "integer" },
+        "total_gates": { "type": "integer" }
+      }
+    }
+  },
+  "additionalProperties": true
+}

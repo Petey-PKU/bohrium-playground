@@ -1,0 +1,61 @@
+{
+  "schema_version": "research-library-metadata-mapping/v1",
+  "grounding_policy": "Actual file content and embedded metadata take precedence over companion table labels or filenames. Missing fields MUST remain null with explicit missing_reason.",
+  "fields": {
+    "title": {
+      "description": "Document title",
+      "extraction_priority": ["embedded_metadata:title", "content:latex_title", "content:title_field", "content:markdown_h1", "content:first_heading", "companion_table"],
+      "allow_filename_guess": false
+    },
+    "authors": {
+      "description": "Author(s) or responsible creator(s)",
+      "extraction_priority": ["embedded_metadata:author", "content:latex_author", "content:author_field", "companion_table"],
+      "allow_filename_guess": false
+    },
+    "year": {
+      "description": "4-digit publication or document year",
+      "extraction_priority": ["content:date_field", "content:iso_date", "embedded_metadata:moddate", "companion_table"],
+      "allow_filename_guess": false
+    },
+    "document_date": {
+      "description": "Explicit ISO or full date from document or embedded metadata",
+      "extraction_priority": ["content:date_field", "content:iso_date", "embedded_metadata:moddate", "embedded_metadata:creationdate"],
+      "allow_filename_guess": false
+    },
+    "doi": {
+      "description": "Digital Object Identifier (10.xxxx/...)",
+      "extraction_priority": ["content:doi_match", "companion_table"],
+      "allow_filename_guess": false
+    },
+    "project_id": {
+      "description": "Grant, project, experiment, or workorder identifier",
+      "extraction_priority": ["content:project_id_pattern", "companion_table"],
+      "allow_filename_guess": false
+    },
+    "internal_version": {
+      "description": "Version or revision label stated inside document content",
+      "extraction_priority": ["content:version_header", "companion_table"],
+      "allow_filename_guess": false
+    },
+    "doc_type": {
+      "description": "Content-verified document category",
+      "extraction_priority": ["magic_bytes_and_content"],
+      "allow_filename_guess": false
+    },
+    "access_scope": {
+      "description": "Access restriction or sharing scope",
+      "extraction_priority": ["companion_table", "case_permissions_policy"],
+      "allow_filename_guess": false
+    },
+    "retention_policy": {
+      "description": "Long-term archival retention requirement",
+      "extraction_priority": ["companion_table", "case_retention_policy"],
+      "allow_filename_guess": false
+    },
+    "instrument_or_source": {
+      "description": "Originating instrument, dataset source, or laboratory provenance",
+      "extraction_priority": ["companion_table", "content_provenance"],
+      "allow_filename_guess": false
+    }
+  }
+}
