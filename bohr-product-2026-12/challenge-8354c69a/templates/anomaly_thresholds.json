@@ -1,0 +1,37 @@
+{
+  "version": "1.0",
+  "outlier_thresholds": {
+    "modified_z_threshold": 3.5,
+    "modified_z_severe_threshold": 5.0,
+    "tukey_iqr_multiplier": 1.5,
+    "tukey_iqr_extreme_multiplier": 3.0,
+    "min_points_for_robust_stats": 4
+  },
+  "trace_shape_thresholds": {
+    "flatline_std_epsilon": 1e-12,
+    "saturation_tail_fraction": 0.10,
+    "spike_diff_mad_multiplier": 8.0,
+    "short_trace_median_ratio": 0.50,
+    "missing_fraction_warning": 0.05
+  },
+  "batch_shift_thresholds": {
+    "min_groups": 2,
+    "min_group_size": 2,
+    "group_median_mad_shift_threshold": 2.5
+  },
+  "evidence_strength_enum": [
+    "strong_support",
+    "moderate_support",
+    "weak_or_ambiguous",
+    "excluded",
+    "unverifiable_missing_log"
+  ],
+  "six_elements": [
+    "hypotheses_and_variables",
+    "controls",
+    "equipment_and_materials",
+    "timeline_cost",
+    "parameter_ranges",
+    "risks_and_anomalies"
+  ]
+}
