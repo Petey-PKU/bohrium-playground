@@ -30,15 +30,18 @@ python3 "$SKILL_DIR/scripts/anomaly_diagnostic_engine.py" \
 
 ### Step 2 — Domain Grounding, Subgroup Sensitivity & Competing-Cause Elimination
 1. Read `/input/case.json`, `/input/task.md`, `/app/work/anomaly_dossier.md`, and any companion papers, MATLAB `.m` scripts, or instrument logs under `/input`.
-2. Use `slice_helper.py` to test subgroup/batch/estimator breakdowns or sensitivity with/without flagged outlier rows (never do mental summary recalculation):
+2. Use `slice_helper.py` to test subgroup/batch/estimator breakdowns, paired split comparisons, or sensitivity with/without flagged outlier rows (never do mental summary recalculation):
 
 ```bash
 python3 "$SKILL_DIR/scripts/slice_helper.py" \
   --file /input/experiment_data.xlsx --sheet Sheet1 \
   --metric yield_mg --group-by batch --exclude-rows 14,29
+
+python3 "$SKILL_DIR/scripts/slice_helper.py" \
+  --file /input/splits.csv --metric accuracy --group-by estimator --pair-by split
 ```
 
-3. Synthesize grounded updates across all 5 segments (`trends`, `anomalies`, `candidate_causes`, `verification_steps`, `followup_experiments`), cross-reference all 6 experimental design elements (`hypotheses_and_variables`, `controls`, `equipment_and_materials`, `timeline_cost`, `parameter_ranges`, `risks_and_anomalies`), record preserved `source_ambiguities`, and write `/app/work/attribution_overrides.json` (schema at bottom of `/app/work/anomaly_dossier.md`).
+3. Start from the pre-filled `/app/work/attribution_overrides_template.json` (which already contains every detected `output_contract` field and Stage 1 `cause_id`s), refine all 5 segments (`trends`, `anomalies`, `candidate_causes`, `verification_steps`, `followup_experiments`), cross-reference all 6 experimental design elements (`hypotheses_and_variables`, `controls`, `equipment_and_materials`, `timeline_cost`, `parameter_ranges`, `risks_and_anomalies`), preserve every `source_ambiguities` entry, and save as `/app/work/attribution_overrides.json`.
 
 ### Step 3 — Finalize Deliverables & Enforce 8-Gate Verification
 Merge `/app/work/attribution_overrides.json`, render all structured tables/reports/`result.json`/`SHA256SUMS.txt`, and run both the 8-gate verifier and standalone third-party replay:
