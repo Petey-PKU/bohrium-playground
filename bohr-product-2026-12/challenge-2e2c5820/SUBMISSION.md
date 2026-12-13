@@ -1,4 +1,6 @@
-# 作品说明：`experiment-feasibility-auditor`（实验方案资源与风险可行性审查 Skill）
+# 作品说明：`experiment-feasibility-auditor` v2.0（实验方案资源与风险可行性审查 Skill）
+
+> **v2.0 升级亮点**：新增模式无关的深层递归合同发现（同时自动解析嵌套 JSON、YAML、CSV/XLSX 与 Markdown 管道表格中的价格/资源/预约/有限参数域合同）；升级为**真 CPM 有向无环图（DAG）关键路径求解器**（结合 `depends_on` 串并行依赖与采购/伦理前置货期计算精确完工期，并自动拦截循环依赖）；新增 PDF 连字与换行容错的原文逐字回链校验、Stage 2 预填模板 `/app/work/audit_findings_template.json` 及受控 `replace_blockers` 机制，显著降低多轮运行方差。
 
 ## 一、好任务：解决什么真实问题，为什么值得做
 

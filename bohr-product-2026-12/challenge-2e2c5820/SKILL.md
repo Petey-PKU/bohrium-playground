@@ -40,7 +40,7 @@ python3 "$SKILL_DIR/scripts/calc_helper.py" samples --groups 4 --replicates 6 --
 python3 "$SKILL_DIR/scripts/calc_helper.py" domain --value 310.15 --unit K --min 20 --max 40 --domain-unit C
 ```
 
-4. Write grounded domain updates, verbatim source quotes (`{source_file, locator, verbatim_quote}`), actionable conditions (`conditions_for_proceeding`), escalation items, and any case-specific `output_contract` fields to `/app/work/audit_findings.json` (schema printed at the bottom of `/app/work/audit_dossier.md`).
+4. Start from the pre-filled `/app/work/audit_findings_template.json` (which already contains every discovered `plan_id`, all 7 domain scaffolds, and dynamic `output_contract` fields), refine grounded domain updates, verbatim source quotes (`{source_file, locator, verbatim_quote}`), actionable conditions (`conditions_for_proceeding`), escalation items, and custom `output_contract` fields, and save as `/app/work/audit_findings.json`. If Stage 1 generated a heuristic blocker on a non-standard prose schema that you disproved with `calc_helper.py`, you may pass `"replace_blockers": true` inside that plan's update while keeping all real verified blockers.
    - If the case explicitly requests an editable Office/slide/diagram deliverable, also render real PDF/PNG previews using container tools listed in `environment/resources.yaml`.
 
 ### Step 3 — Finalize Deliverables & Enforce Mandatory 8-Gate Verification

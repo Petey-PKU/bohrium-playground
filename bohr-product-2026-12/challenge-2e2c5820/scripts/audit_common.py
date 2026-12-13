@@ -581,6 +581,8 @@ def extract_document(path: pathlib.Path, rel_path: str) -> Dict[str, Any]:
                 doc["parse_status"] = "json_parse_error"
                 doc["error_code"] = "ERR_INVALID_JSON"
                 doc["error_detail"] = str(exc)
+        elif dtype == "yaml" or path.suffix.lower() in (".yaml", ".yml"):
+            doc["parsed_json"] = parse_yaml_safely(text)
         elif dtype in ("csv", "tsv"):
             delim = "\t" if dtype == "tsv" else ","
             try:
@@ -589,6 +591,10 @@ def extract_document(path: pathlib.Path, rel_path: str) -> Dict[str, Any]:
                 doc["tables"] = [{"sheet": path.name, "rows": rows}]
             except Exception as exc:
                 doc["error_code"] = f"ERR_CSV_PARSE:{exc}"
+        else:
+            md_tbls = extract_markdown_tables(text)
+            if md_tbls:
+                doc["tables"] = md_tbls
     except Exception as exc:
         doc["parse_status"] = "error"
         doc["error_code"] = "ERR_TEXT_READ"
@@ -696,19 +702,85 @@ def normalize_for_quote_match(text: str) -> str:
     return s
 
 
+def extract_markdown_tables(text: str) -> List[Dict[str, Any]]:
+    """Extract Markdown pipe tables into structured {sheet, rows} blocks."""
+    lines = text.splitlines()
+    tables: List[Dict[str, Any]] = []
+    i = 0
+    idx = 0
+    while i < len(lines):
+        if "|" in lines[i] and i + 2 < len(lines) and re.match(r"^\s*\|?[\s:\-|]+\|[\s:\-|]*$", lines[i + 1]):
+            idx += 1
+            block = [lines[i]]
+            j = i + 2
+            while j < len(lines) and "|" in lines[j] and lines[j].strip():
+                block.append(lines[j])
+                j += 1
+            rows = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in block]
+            if len(rows) >= 2:
+                tables.append({"sheet": f"md_table_{idx}@line:{i+1}", "rows": rows})
+            i = j
+        else:
+            i += 1
+    return tables
+
+
+def parse_yaml_safely(text: str) -> Optional[Any]:
+    """Parse YAML via PyYAML if installed, else lightweight pure-Python subset parser."""
+    try:
+        import yaml  # type: ignore
+        return yaml.safe_load(text)
+    except Exception:
+        pass
+    # Lightweight fallback for flat/one-level YAML maps (key: value)
+    out: Dict[str, Any] = {}
+    cur_key: Optional[str] = None
+    for raw in text.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        if raw.startswith("  ") and cur_key is not None:
+            if s.startswith("- "):
+                if not isinstance(out.get(cur_key), list):
+                    out[cur_key] = []
+                out[cur_key].append(s[2:].strip().strip("\"'"))
+            elif ":" in s:
+                sk, sv = s.split(":", 1)
+                if not isinstance(out.get(cur_key), dict):
+                    out[cur_key] = {}
+                out[cur_key][sk.strip()] = sv.strip().strip("\"'")
+        elif ":" in s:
+            k, v = s.split(":", 1)
+            k = k.strip()
+            v = v.strip().strip("\"'")
+            cur_key = k
+            out[k] = v if v else {}
+    return out if out else None
+
+
+def _pdf_clean_text(s: str, keep_line_hyphen: bool = False) -> str:
+    s = s.replace("\xad", "").replace("\u00a0", " ").replace("\u2009", " ").replace("\u202f", " ")
+    for lig, rep in (("\ufb01", "fi"), ("\ufb02", "fl"), ("\ufb03", "ffi"), ("\ufb04", "ffl"), ("\ufb00", "ff")):
+        s = s.replace(lig, rep)
+    s = re.sub(r"-\s*\n\s*", "-" if keep_line_hyphen else "", s)
+    for ch, rep in (("−", "-"), ("–", "-"), ("—", "-"), ("“", '"'), ("”", '"'), ("‘", "'"), ("’", "'")):
+        s = s.replace(ch, rep)
+    return re.sub(r"\s+", " ", s.lower()).strip()
+
+
 def verify_quote_in_text(quote: str, source_text: str) -> Dict[str, Any]:
-    """Programmatically verify that a verbatim_quote exists in source_text."""
-    q_norm = normalize_for_quote_match(quote)
-    s_norm = normalize_for_quote_match(source_text)
-    if not q_norm:
-        return {"matched": False, "reason": "EMPTY_QUOTE"}
-    if q_norm in s_norm:
-        return {"matched": True, "match_type": "exact_normalized"}
-    # Strip mild punctuation differences (quotes/dashes/colons)
-    q_alnum = re.sub(r"[^a-z0-9\u4e00-\u9fff.%+-]+", " ", q_norm).strip()
-    s_alnum = re.sub(r"[^a-z0-9\u4e00-\u9fff.%+-]+", " ", s_norm).strip()
-    if len(q_alnum) >= 8 and q_alnum in s_alnum:
-        return {"matched": True, "match_type": "punctuation_normalized"}
+    """Programmatically verify that a verbatim_quote exists in source_text (PDF-ligature/hyphen resilient)."""
+    for keep_h in (False, True):
+        q_norm = _pdf_clean_text(quote, keep_line_hyphen=keep_h)
+        s_norm = _pdf_clean_text(source_text, keep_line_hyphen=keep_h)
+        if not q_norm:
+            return {"matched": False, "reason": "EMPTY_QUOTE"}
+        if q_norm in s_norm:
+            return {"matched": True, "match_type": "exact_normalized"}
+        q_alnum = re.sub(r"[^a-z0-9\u4e00-\u9fff.%+=<>/-]+", " ", q_norm).strip()
+        s_alnum = re.sub(r"[^a-z0-9\u4e00-\u9fff.%+=<>/-]+", " ", s_norm).strip()
+        if len(q_alnum) >= 8 and q_alnum in s_alnum:
+            return {"matched": True, "match_type": "punctuation_normalized"}
     return {"matched": False, "reason": "QUOTE_NOT_FOUND"}
 
 

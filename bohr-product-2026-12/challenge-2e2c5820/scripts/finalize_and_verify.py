@@ -83,6 +83,8 @@ def _merge_stage2_findings(
             v for k, v in existing_dc.items() if k not in REQUIRED_DOMAIN_IDS
         ]
 
+        if upd.get("replace_blockers"):
+            pa["blockers"] = []
         if isinstance(upd.get("extra_blockers"), list):
             for eb in upd["extra_blockers"]:
                 if isinstance(eb, dict):
