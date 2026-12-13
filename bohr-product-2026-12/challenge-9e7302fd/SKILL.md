@@ -31,18 +31,20 @@ python3 "$SKILL_DIR/scripts/stats_audit_engine.py" \
 ### Step 2 — Full-Text Methodological Review & On-Demand Statistical Calculator
 1. Read `/input/case.json`, `/input/task.md`, `/app/work/review_dossier.md`, and the actual full manuscript text under `/input`.
 2. Evaluate all 5 core facets (`study_design`, `variable_definitions`, `statistical_methods`, `sample_size_and_power`, `results_reporting`) and cross-map applicable dimensions among the 6 academic review dimensions.
-3. For any additional reported statistic, CI, percentage, integer-scale mean (GRIM), multiple-testing family (Bonferroni / Benjamini-Hochberg FDR), or sample-size check, run `stat_verify_cli.py` (never do distribution/p-value math mentally):
+3. For any additional reported statistic, CI, percentage, summary-stat two-sample t-test (`mean ± SD, n`), `2x2` contingency table (exact Fisher / Pearson χ² / OR / RR), integer-scale mean (GRIM), multiple-testing family (Bonferroni / Benjamini-Hochberg FDR), or sample-size check, run `stat_verify_cli.py` (never do distribution/p-value math mentally):
 
 ```bash
-python3 "$SKILL_DIR/scripts/stat_verify_cli.py" statcheck --type t --stat 2.45 --df1 38 --op "=" --p 0.019
+python3 "$SKILL_DIR/scripts/stat_verify_cli.py" statcheck --type t --stat 2.45 --df1 38 --op "=" --p .019
 python3 "$SKILL_DIR/scripts/stat_verify_cli.py" ci --est 1.45 --low 1.12 --high 1.88 --scale ratio --p 0.004
 python3 "$SKILL_DIR/scripts/stat_verify_cli.py" pct --k 18 --n 50 --reported 36.0
+python3 "$SKILL_DIR/scripts/stat_verify_cli.py" two-sample-t --m1 12.4 --sd1 3.1 --n1 30 --m2 10.1 --sd2 2.8 --n2 30
+python3 "$SKILL_DIR/scripts/stat_verify_cli.py" two-by-two --a 24 --b 36 --c 15 --d 45
 python3 "$SKILL_DIR/scripts/stat_verify_cli.py" grim --mean 3.45 --n 12
 python3 "$SKILL_DIR/scripts/stat_verify_cli.py" adjust --method bh --pvals 0.004,0.021,0.048,0.12
 python3 "$SKILL_DIR/scripts/stat_verify_cli.py" power-n --d 0.5 --alpha 0.05 --power 0.80
 ```
 
-4. Write grounded findings, facet assessments, uncertainty items, and any case-specific `output_contract` fields to `/app/work/review_overrides.json` (schema at bottom of `/app/work/review_dossier.md`).
+4. Start from the pre-filled `/app/work/review_overrides_template.json` (which already scaffolds all 5 facets and dynamic `output_contract` fields), add grounded methodological findings with exact verbatim quotes, and save as `/app/work/review_overrides.json`.
 
 ### Step 3 — Finalize Author-Ready Review Sheet & Enforce 8-Gate Verification
 Merge `/app/work/review_overrides.json`, render `result.json`, `review_checklist.json/.csv`, `statistical_verification_ledger.json`, `review_report.md`, `SHA256SUMS.txt`, and run both the 8-gate verifier and standalone third-party replay:

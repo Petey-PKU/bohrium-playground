@@ -87,28 +87,44 @@ def _find_line_and_section(text: str, char_pos: int, sections: List[Dict[str, An
 
 def _scan_statcheck(rel_path: str, text: str, sections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
-    # Patterns for t(df), F(df1, df2), chi2(df), z, r(df) paired with p-values
-    p_tail = r"[,;\s]+p\s*([=<>≤≥]=?)\s*(0?\.\d+|1\.0+)"
+    seen = set()
+    num_p = r"(?:(?:0?\.\d+|1\.0+)(?:[eE][+-]?\d+)?|\d+(?:\.\d+)?\s*(?:[×xX*]\s*10\s*\^?\s*[+-]?\d+|[eE][+-]?\d+))"
+    p_tail = rf"[,;\s]+p\s*([=<>≤≥]=?)\s*({num_p})"
+    signed_num = r"([+-−]?\d+(?:\.\d+)?)"
+    pos_num = r"(\d+(?:\.\d+)?)"
+
     patterns = [
-        ("t", re.compile(r"\bt\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*([+-]?\d+(?:\.\d+)?)" + p_tail, re.IGNORECASE)),
-        ("F", re.compile(r"\bF\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*(\d+(?:\.\d+)?)" + p_tail, re.IGNORECASE)),
-        ("chi2", re.compile(r"(?:χ2|χ²|chi2|chi-square|chi\s*2)\s*\(\s*(\d+(?:\.\d+)?)(?:\s*,\s*[Nn]\s*=\s*\d+)?\s*\)\s*=\s*(\d+(?:\.\d+)?)" + p_tail, re.IGNORECASE)),
-        ("z", re.compile(r"\bz\s*=\s*([+-]?\d+(?:\.\d+)?)" + p_tail, re.IGNORECASE)),
-        ("r", re.compile(r"\br\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*([+-]?0?\.\d+)" + p_tail, re.IGNORECASE)),
+        ("t_paren", "t", re.compile(rf"\bt\s*\(\s*{pos_num}\s*\)\s*=\s*{signed_num}" + p_tail, re.IGNORECASE)),
+        ("t_sep", "t", re.compile(rf"\bt\s*=\s*{signed_num}\s*[,;\s]+df\s*=\s*{pos_num}" + p_tail, re.IGNORECASE)),
+        ("F_paren", "F", re.compile(rf"\bF\s*\(\s*{pos_num}\s*,\s*{pos_num}\s*\)\s*=\s*{pos_num}" + p_tail, re.IGNORECASE)),
+        ("F_sep", "F", re.compile(rf"\bF\s*=\s*{pos_num}\s*[,;\s]+df\s*=\s*{pos_num}\s*,\s*{pos_num}" + p_tail, re.IGNORECASE)),
+        ("chi2_paren", "chi2", re.compile(rf"(?:χ2|χ²|chi2|chi-square|chi\s*2)\s*\(\s*{pos_num}(?:\s*,\s*[Nn]\s*=\s*\d+)?\s*\)\s*=\s*{pos_num}" + p_tail, re.IGNORECASE)),
+        ("chi2_sep", "chi2", re.compile(rf"(?:χ2|χ²|chi2|chi-square|chi\s*2)\s*=\s*{pos_num}\s*[,;\s]+df\s*=\s*{pos_num}" + p_tail, re.IGNORECASE)),
+        ("z_std", "z", re.compile(rf"\bz\s*=\s*{signed_num}" + p_tail, re.IGNORECASE)),
+        ("r_paren", "r", re.compile(rf"\br\s*\(\s*{pos_num}\s*\)\s*=\s*([+-−]?0?\.\d+)" + p_tail, re.IGNORECASE)),
     ]
 
-    for ttype, rx in patterns:
+    for tag, ttype, rx in patterns:
         for m in rx.finditer(text):
             quote = m.group(0).strip()
             line_no, sec = _find_line_and_section(text, m.start(), sections)
             try:
-                if ttype == "F":
+                if tag == "F_paren":
                     df1, df2, stat_s, p_op, p_s = float(m.group(1)), float(m.group(2)), m.group(3), m.group(4), m.group(5)
-                elif ttype == "z":
+                elif tag == "F_sep":
+                    stat_s, df1, df2, p_op, p_s = m.group(1), float(m.group(2)), float(m.group(3)), m.group(4), m.group(5)
+                elif tag in ("t_sep", "chi2_sep"):
+                    stat_s, df1, df2, p_op, p_s = m.group(1), float(m.group(2)), None, m.group(3), m.group(4)
+                elif tag == "z_std":
                     df1, df2, stat_s, p_op, p_s = None, None, m.group(1), m.group(2), m.group(3)
                 else:
                     df1, df2, stat_s, p_op, p_s = float(m.group(1)), None, m.group(2), m.group(3), m.group(4)
+                stat_s = stat_s.replace("−", "-")
                 p_op = p_op.replace("≤", "<=").replace("≥", ">=")
+                dedup_key = (rel_path, line_no, ttype, stat_s, p_s)
+                if dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
                 ev = evaluate_statcheck(ttype, stat_s, p_op, p_s, df1=df1, df2=df2)
                 ev.update({
                     "source_file": rel_path,
@@ -124,35 +140,51 @@ def _scan_statcheck(rel_path: str, text: str, sections: List[Dict[str, Any]]) ->
 
 def _scan_ci_checks(rel_path: str, text: str, sections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
-    # Match e.g. OR = 1.45 (95% CI: 1.12-1.88, p = 0.004) or mean difference = 3.2 (95% CI, 1.1 to 5.3)
-    ci_rx = re.compile(
-        r"\b(OR|aOR|HR|aHR|RR|IRR|beta|β|MD|SMD|mean\s+difference|difference|estimate|effect)\s*[=:]\s*([+-]?\d+(?:\.\d+)?)\s*"
-        r"\(\s*95%\s*CI[:,\s]*([+-]?\d+(?:\.\d+)?)\s*(?:to|–|—|,|-)\s*([+-]?\d+(?:\.\d+)?)"
-        r"(?:[^)]{0,40}?\bp\s*([=<>≤≥]=?)\s*(0?\.\d+))?[^)]*\)",
-        re.IGNORECASE,
-    )
+    seen = set()
+    num_s = r"([+-−]?\d+(?:\.\d+)?)"
+    p_s_rx = r"(0?\.\d+|1\.0+|\d+(?:\.\d+)?[eE][+-]?\d+)"
+    ci_patterns = [
+        re.compile(
+            rf"\b(OR|aOR|HR|aHR|RR|IRR|beta|β|MD|SMD|mean\s+difference|difference|estimate|effect)\s*[=:]\s*{num_s}\s*"
+            rf"\(\s*95%\s*CI[:,\s]*{num_s}\s*(?:to|–|—|,|-)\s*{num_s}"
+            rf"(?:[^)]{{0,45}}?\bp\s*([=<>≤≥]=?)\s*{p_s_rx})?[^)]*\)",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            rf"\b(OR|aOR|HR|aHR|RR|IRR|beta|β|MD|SMD|mean\s+difference|difference|estimate|effect)\s*[=:]\s*{num_s}\s*"
+            rf"[,;\s]*95%\s*CI[:\s]*\[\s*{num_s}\s*(?:to|–|—|,|-)\s*{num_s}\s*\]"
+            rf"(?:[^.\n]{{0,35}}?\bp\s*([=<>≤≥]=?)\s*{p_s_rx})?",
+            re.IGNORECASE,
+        ),
+    ]
     ratio_labels = {"or", "aor", "hr", "ahr", "rr", "irr"}
-    for m in ci_rx.finditer(text):
-        label, est_s, lo_s, hi_s, p_op, p_s = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), m.group(6)
-        scale = "ratio" if label.lower() in ratio_labels else "linear"
-        line_no, sec = _find_line_and_section(text, m.start(), sections)
-        try:
-            ev = evaluate_ci_consistency(
-                float(est_s), float(lo_s), float(hi_s),
-                scale=scale,
-                p_value=float(p_s) if p_s else None,
-                p_op=(p_op or "=").replace("≤", "<=").replace("≥", ">="),
-            )
-            ev.update({
-                "metric_label": label,
-                "source_file": rel_path,
-                "section": sec,
-                "locator": f"line:{line_no}",
-                "verbatim_quote": m.group(0).strip(),
-            })
-            results.append(ev)
-        except Exception:
-            continue
+    for ci_rx in ci_patterns:
+        for m in ci_rx.finditer(text):
+            label, est_s, lo_s, hi_s, p_op, p_s = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), m.group(6)
+            est_f, lo_f, hi_f = float(est_s.replace("−", "-")), float(lo_s.replace("−", "-")), float(hi_s.replace("−", "-"))
+            scale = "ratio" if label.lower() in ratio_labels else "linear"
+            line_no, sec = _find_line_and_section(text, m.start(), sections)
+            dkey = (rel_path, line_no, est_f, lo_f, hi_f)
+            if dkey in seen:
+                continue
+            seen.add(dkey)
+            try:
+                ev = evaluate_ci_consistency(
+                    est_f, lo_f, hi_f,
+                    scale=scale,
+                    p_value=float(p_s) if p_s else None,
+                    p_op=(p_op or "=").replace("≤", "<=").replace("≥", ">="),
+                )
+                ev.update({
+                    "metric_label": label,
+                    "source_file": rel_path,
+                    "section": sec,
+                    "locator": f"line:{line_no}",
+                    "verbatim_quote": m.group(0).strip(),
+                })
+                results.append(ev)
+            except Exception:
+                continue
     return results
 
 
@@ -698,9 +730,25 @@ def run_engine(input_dir: pathlib.Path, work_dir: pathlib.Path, output_dir: path
         ],
         "verification": {"overall_pass": False, "note": "Pending Stage 3 finalize_and_verify.py"},
     }
+    custom_scaffold: Dict[str, Any] = {}
     for cf in contract["output_contract_fields"]:
         if cf not in early_result:
             early_result[cf] = None
+            custom_scaffold[cf] = f"TODO: populate {cf} grounded in actual manuscript"
+
+    review_template = {
+        "case_status_override": "partial" if unreadable_docs else "completed",
+        "executive_summary": "TODO: concise grounded synthesis across all 5 methodological and statistical facets.",
+        "facet_assessments": facet_assessments,
+        "replace_signal_findings": False,
+        "findings": [],
+        "custom_output_contract_fields": custom_scaffold,
+        "uncertainty": [
+            {"item": ex["path"], "reason": f"{ex['error_code']}: {ex['detail']}", "impact": "Unreadable material"}
+            for ex in file_excs
+        ],
+        "change_records": [{"stage": "stage2_semantic_review", "description": "Completed full-text methodological and statistical verification."}],
+    }
 
     engine_state = {
         "generated_at": utc_now_iso(),
@@ -711,6 +759,7 @@ def run_engine(input_dir: pathlib.Path, work_dir: pathlib.Path, output_dir: path
         "early_result": early_result,
     }
     write_json(work_dir / "engine_state.json", engine_state)
+    write_json(work_dir / "review_overrides_template.json", review_template)
     write_json(output_dir / "result.json", early_result)
     (work_dir / "review_dossier.md").write_text(
         _render_dossier(contract, docs, all_statchecks, all_ci, all_pct, all_tables, all_n, signals, file_excs),

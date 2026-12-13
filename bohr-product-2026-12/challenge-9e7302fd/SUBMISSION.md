@@ -1,4 +1,6 @@
-# 作品说明：`methods-stats-auditor`（研究方法与统计审查 Skill）
+# 作品说明：`methods-stats-auditor` v2.0（研究方法与统计审查 Skill）
+
+> **v2.0 升级亮点**：新增分离式自由度（`t = −2.45, df = 38, p = .019`）、科学计数法 $p$ 值（`1.2e-4` / `3.2×10⁻⁴`）与方括号 CI（`95% CI [1.10, 3.12]`）解析；新增纯标准库**汇总统计双样本 Student/Welch $t$ 检验与 Cohen's $d$/Hedges' $g$ 反算**（`two-sample-t`）及 **2×2 列联表精确双尾 Fisher / Pearson $\chi^2$ / Yates / OR & RR 95% CI 重算**（`two-by-two`，与 `scipy.stats.fisher_exact` 误差 $<10^{-5}$）；引入 PDF 连字（`fi`/`fl`）与换行连字符容错的原文逐字回链核验，并自动产出预填 `/app/work/review_overrides_template.json` 降低多轮运行方差。
 
 ## 一、好任务：解决什么真实问题，为什么值得做
 

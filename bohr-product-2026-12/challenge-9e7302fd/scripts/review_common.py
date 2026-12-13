@@ -395,17 +395,28 @@ def segment_manuscript_sections(text: str) -> List[Dict[str, Any]]:
     return sections
 
 
+def _pdf_clean_text(s: str, keep_line_hyphen: bool = False) -> str:
+    s = s.replace("\xad", "").replace("\u00a0", " ").replace("\u2009", " ").replace("\u202f", " ")
+    for lig, rep in (("\ufb01", "fi"), ("\ufb02", "fl"), ("\ufb03", "ffi"), ("\ufb04", "ffl"), ("\ufb00", "ff")):
+        s = s.replace(lig, rep)
+    s = re.sub(r"-\s*\n\s*", "-" if keep_line_hyphen else "", s)
+    for ch, rep in (("−", "-"), ("–", "-"), ("—", "-"), ("“", '"'), ("”", '"'), ("‘", "'"), ("’", "'")):
+        s = s.replace(ch, rep)
+    return re.sub(r"\s+", " ", s.lower()).strip()
+
+
 def verify_quote_in_text(quote: str, source_text: str) -> Dict[str, Any]:
-    q = re.sub(r"\s+", " ", quote.lower()).strip()
-    s = re.sub(r"\s+", " ", source_text.lower()).strip()
-    if not q:
-        return {"matched": False, "reason": "EMPTY_QUOTE"}
-    if q in s:
-        return {"matched": True, "match_type": "exact_normalized"}
-    qa = re.sub(r"[^a-z0-9\u4e00-\u9fff.%+=<>/-]+", " ", q).strip()
-    sa = re.sub(r"[^a-z0-9\u4e00-\u9fff.%+=<>/-]+", " ", s).strip()
-    if len(qa) >= 8 and qa in sa:
-        return {"matched": True, "match_type": "punctuation_normalized"}
+    for keep_h in (False, True):
+        q = _pdf_clean_text(quote, keep_line_hyphen=keep_h)
+        s = _pdf_clean_text(source_text, keep_line_hyphen=keep_h)
+        if not q:
+            return {"matched": False, "reason": "EMPTY_QUOTE"}
+        if q in s:
+            return {"matched": True, "match_type": "exact_normalized"}
+        qa = re.sub(r"[^a-z0-9\u4e00-\u9fff.%+=<>/-]+", " ", q).strip()
+        sa = re.sub(r"[^a-z0-9\u4e00-\u9fff.%+=<>/-]+", " ", s).strip()
+        if len(qa) >= 8 and qa in sa:
+            return {"matched": True, "match_type": "punctuation_normalized"}
     return {"matched": False, "reason": "QUOTE_NOT_FOUND"}
 
 
