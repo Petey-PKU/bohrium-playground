@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-09/schema",
+  "title": "MethodsAndStatisticsReviewResult",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "scope_and_boundary_notice",
+    "summary",
+    "facet_assessments",
+    "six_dimension_coverage",
+    "findings",
+    "statistical_verification",
+    "sources",
+    "uncertainty",
+    "change_records",
+    "verification"
+  ],
+  "properties": {
+    "case_id": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["completed", "partial", "blocked"] },
+    "scope_and_boundary_notice": { "type": "string" },
+    "summary": { "type": "object" },
+    "facet_assessments": { "type": "array" },
+    "six_dimension_coverage": { "type": "object" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["finding_id", "facet", "finding_type", "severity", "title", "evidence", "rationale", "revision_suggestion"],
+        "properties": {
+          "finding_id": { "type": "string" },
+          "facet": { "type": "string" },
+          "finding_type": {
+            "type": "string",
+            "enum": [
+              "confirmed_numeric_or_method_error",
+              "unreported_or_missing_evidence",
+              "reporting_norm_gap",
+              "advisory_suggestion",
+              "verified_consistent",
+              "needs_human_verification"
+            ]
+          },
+          "severity": { "type": "string", "enum": ["critical", "major", "minor", "advisory", "none"] },
+          "title": { "type": "string" },
+          "evidence": { "type": "array" },
+          "rationale": { "type": "string" },
+          "revision_suggestion": { "type": "string" }
+        }
+      }
+    },
+    "statistical_verification": { "type": "object" },
+    "sources": { "type": "array" },
+    "uncertainty": { "type": "array" },
+    "change_records": { "type": "array" },
+    "verification": { "type": "object" }
+  }
+}

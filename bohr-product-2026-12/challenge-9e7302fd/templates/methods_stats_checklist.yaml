@@ -1,0 +1,67 @@
+# Five-Facet Research Methods & Statistical Review Taxonomy (v1.0)
+# Strictly separates:
+#   - confirmed_numeric_or_method_error (verified error / contradiction)
+#   - unreported_or_missing_evidence    (author did not report; NOT assumed wrong)
+#   - reporting_norm_gap                (incomplete reporting, e.g. p<0.05 without exact p/CI)
+#   - advisory_suggestion               (optional strengthening / sensitivity check)
+#   - verified_consistent               (checked and found consistent — never force defects!)
+#   - needs_human_verification          (unreadable figure/table, missing supplement, ambiguous)
+
+version: "1.0"
+finding_types:
+  - confirmed_numeric_or_method_error
+  - unreported_or_missing_evidence
+  - reporting_norm_gap
+  - advisory_suggestion
+  - verified_consistent
+  - needs_human_verification
+
+severity_scale:
+  critical: "Invalidates or reverses a primary scientific/statistical claim (e.g., decision-changing p-value mismatch, CI excluding point estimate, fatal pseudoreplication/design flaw, severe unexplained attrition)."
+  major: "Substantially affects reproducibility or inferential validity (e.g., unadjusted multiple comparisons across primary endpoints, missing power basis, non-decision numeric discrepancy, missing effect size/CI)."
+  minor: "Formatting, precision, or secondary reporting gap (e.g., p<0.05 without exact p, rounding discrepancy, minor table footnote omission)."
+  advisory: "Optional robustness or clarity improvement."
+  none: "Used strictly for verified_consistent or needs_human_verification items."
+
+core_facets:
+  - id: study_design
+    name_zh: "研究设计审查"
+    checks:
+      - SD-01: "Design type matches causal vs associative research question"
+      - SD-02: "Control arms, randomization, blinding, and confounding bias control"
+      - SD-03: "Pre-specified primary endpoint, inclusion/exclusion criteria, and protocol registration"
+  - id: variable_definitions
+    name_zh: "变量定义审查"
+    checks:
+      - VD-01: "Exposure, outcome, covariate, and grouping definitions consistent across sections"
+      - VD-02: "Measurement instruments, units, categorization cutoffs, and coding justified"
+      - VD-03: "Missing-data mechanism and handling (complete-case, imputation) explicitly reported"
+      - VD-04: "Variable scale (continuous/ordinal/binary/time-to-event) matches statistical model"
+  - id: statistical_methods
+    name_zh: "统计方法审查"
+    checks:
+      - SM-01: "Test/model matches data structure, distribution assumptions, and independence/clustering"
+      - SM-02: "Multiple comparisons / family-wise error or FDR adjustment addressed"
+      - SM-03: "Repeated measures, longitudinal nesting, interaction terms, and covariates handled properly"
+      - SM-04: "Sensitivity analyses, model diagnostics, and software/version reported"
+  - id: sample_size_and_power
+    name_zh: "样本量与检验效能审查"
+    checks:
+      - SP-01: "A priori sample size calculation basis (effect size, alpha, power, sidedness) reported"
+      - SP-02: "Actual enrolled vs planned sample size, attrition, exclusions, and N conservation across sections"
+      - SP-03: "Adequacy of subgroup / post-hoc power and avoidance of underpowered null overclaiming"
+  - id: results_reporting
+    name_zh: "结果报告审查"
+    checks:
+      - RR-01: "Statcheck exact p-value recomputation from reported t/F/chi2/z/r and degrees of freedom"
+      - RR-02: "Effect sizes and confidence intervals reported and internally consistent (bracketing, symmetry, p-alignment)"
+      - RR-03: "Percentages (k/N), table row/column totals, and cross-section text-vs-table numbers match"
+      - RR-04: "Adherence to applicable reporting guidelines (CONSORT/STROBE/PRISMA/ARRIVE) when relevant"
+
+six_review_dimensions_map:
+  factual_verification: ["results_reporting", "sample_size_and_power"]
+  citation_support: ["study_design", "sample_size_and_power"]
+  method_design: ["study_design", "variable_definitions"]
+  statistical_reporting: ["statistical_methods", "results_reporting"]
+  argument_chain: ["study_design", "results_reporting"]
+  academic_norms: ["variable_definitions", "results_reporting"]
