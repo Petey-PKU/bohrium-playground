@@ -1,27 +1,35 @@
 {
   "$schema": "https://json-schema.org/draft/2020-09/schema",
-  "title": "MethodsAndStatisticsReviewResult",
+  "title": "MethodsAndStatisticsReviewResultDefault",
+  "description": "Default recommended output shape when /input/case.json does not specify a stricter native output_contract. Whenever /input/case.json defines output_contract (including custom field types or additionalProperties: false), the native workorder contract takes strict precedence.",
   "type": "object",
   "required": [
     "case_id",
     "status",
-    "scope_and_boundary_notice",
     "summary",
     "facet_assessments",
-    "six_dimension_coverage",
     "findings",
-    "statistical_verification",
     "sources",
     "uncertainty",
-    "change_records",
-    "verification"
+    "change_records"
   ],
   "properties": {
     "case_id": { "type": "string", "minLength": 1 },
     "status": { "type": "string", "enum": ["completed", "partial", "blocked"] },
     "scope_and_boundary_notice": { "type": "string" },
-    "summary": { "type": "object" },
-    "facet_assessments": { "type": "array" },
+    "summary": { "type": "string" },
+    "facet_assessments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["facet", "status", "summary"],
+        "properties": {
+          "facet": { "type": "string" },
+          "status": { "type": "string" },
+          "summary": { "type": "string" }
+        }
+      }
+    },
     "six_dimension_coverage": { "type": "object" },
     "findings": {
       "type": "array",
@@ -50,10 +58,8 @@
         }
       }
     },
-    "statistical_verification": { "type": "object" },
     "sources": { "type": "array" },
     "uncertainty": { "type": "array" },
-    "change_records": { "type": "array" },
-    "verification": { "type": "object" }
+    "change_records": { "type": "array" }
   }
 }

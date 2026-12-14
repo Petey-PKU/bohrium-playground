@@ -1,4 +1,4 @@
-# Five-Facet Research Methods & Statistical Review Taxonomy (v1.0)
+# Five-Facet Research Methods & Statistical Review Taxonomy (v3.0)
 # Strictly separates:
 #   - confirmed_numeric_or_method_error (verified error / contradiction)
 #   - unreported_or_missing_evidence    (author did not report; NOT assumed wrong)
@@ -7,7 +7,7 @@
 #   - verified_consistent               (checked and found consistent — never force defects!)
 #   - needs_human_verification          (unreadable figure/table, missing supplement, ambiguous)
 
-version: "1.0"
+version: "3.0"
 finding_types:
   - confirmed_numeric_or_method_error
   - unreported_or_missing_evidence

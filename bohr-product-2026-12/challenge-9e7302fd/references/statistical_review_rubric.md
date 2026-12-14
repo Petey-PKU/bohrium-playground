@@ -1,6 +1,6 @@
-# Statistical Verification Methodology & 8-Gate Rubric
+# Statistical Verification Methodology & Read-Only 4-Check Verifier (v3.0)
 
-## 1. Exact Pure-Python Statistical Recomputation (`scripts/stat_math.py`)
+## 1. Full-Precision Pure-Python Statistical Engine (`scripts/stat_math.py`)
 
 All tail probabilities are computed analytically in pure Python (Lentz continued-fraction regularized incomplete beta $I_x(a, b)$ and upper regularized incomplete gamma $Q(a, x)$) without external dependency fragility:
 - **Normal `z`**: $p_{2} = \operatorname{erfc}(|z| / \sqrt{2})$
@@ -8,19 +8,28 @@ All tail probabilities are computed analytically in pure Python (Lentz continued
 - **Fisher's `F(df1, df2)`**: $p = I_{\text{df}_2/(\text{df}_2 + \text{df}_1 F)}(\text{df}_2/2,\; \text{df}_1/2)$
 - **Chi-square `chi2(df)`**: $p = Q(\text{df}/2,\; \chi^2/2)$
 - **Pearson `r(df)`**: $t = r\sqrt{\text{df}/(1-r^2)}$ evaluated via Student's `t(df)`
+- **Scale-Invariant Two-Sample Student & Welch `t`**: Normalizes `(m1, m2, sd1, sd2)` by `max(|m1|, |m2|, sd1, sd2)` before computing Welch degrees of freedom, preventing floating-point underflow on micro/nano-scale measurements (`10^-6`, `10^-12`).
+- **Log-Space Exact 2×2 Fisher Test**: Computes hypergeometric tail probabilities in log-space with log-sum-exp stability alongside Pearson χ², Yates χ², OR/RR/RD, and 95% CIs (with automatic Haldane +0.5 continuity handling when a cell is zero).
 
-### Rounding-Envelope Discipline
-Before flagging a `statcheck` discrepancy, the engine computes the full p-value interval across `[|stat| - 0.5*ULP, |stat| + 0.5*ULP]` and compares against `[p_reported - 0.5*ULP, p_reported + 0.5*ULP]`. It also checks whether a one-tailed test explains the reported `p` (classifying that as a `minor` `reporting_norm_gap` rather than a `critical` error).
+### True Half-ULP Rounding-Envelope & 4-Way Classification
+Every reported number carries its exact precision half-ULP (`0.5` for integers like `z = 2`, `0.5 * 10^(-d)` for decimals, `0.5 * 10^(exp-d)` for scientific notation). Automated screening outputs one of four explicit classes:
+- `verified` — consistent within rounding envelope (stored in `statistical_verification_ledger.json`).
+- `contradiction` — outside both two-tailed and one-tailed rounding envelopes (or CI excluding point estimate / inverted bounds / unambiguously paired CI-p conflict).
+- `ambiguous` — matches one-tailed test when sidedness was unstated, non-adjacent p-value context, or asymmetric CI potentially from bootstrap/profile/exact methods.
+- `not_applicable` — non-additive table column (mean/median/SD/rate/ratio/p-value) or out-of-domain parameters.
 
-## 2. Eight Mandatory Verification Gates (`G1`–`G8`)
+### Semantic Precision Guards (v3.0)
+- **Statcheck deduplication** keys on `(file, span_start, span_end, type, df1, df2, stat, op, p)` so distinct same-line tests are never dropped.
+- **CI-to-p binding guard** rejects attaching nearby `interaction`, `trend`, `heterogeneity`, `overall`, `omnibus`, `subgroup`, or contrasting-clause `p`-values to a main-effect CI.
+- **Table additivity guard** skips non-additive columns (means, medians, SDs, rates, ratios, ages, scores, p-values, `±` cells, and pooled averages lying within `[min, max]`) and preserves raw unmodified table lines for exact quote back-linking.
 
-| Gate | Name | Enforcement Rule |
+## 2. Read-Only 4-Check Verifier (`scripts/verify_and_seal.py`)
+
+The verifier **never mutates `/app/output/result.json`** and distinguishes blocking `hard_errors` (with exact JSON Pointer & `fix_hint`) from non-blocking `warnings`:
+
+| Check | Name | Enforcement Rule |
 |---|---|---|
-| `G1` | `artifacts_complete` | All expected files exist and are non-empty under `/app/output/` |
-| `G2` | `five_facet_and_six_dim_coverage` | All 5 core facets and 6 review-dimension mappings present |
-| `G3` | `verbatim_evidence_backlink` | Every `confirmed_numeric_or_method_error` carries a grounded quote; every cited `verbatim_quote` matches `/input` on disk |
-| `G4` | `type_and_severity_calibration` | `verified_consistent` / `needs_human_verification` must have `severity: "none"`; `advisory_suggestion` cannot be `critical`/`major`; `unreported_or_missing_evidence` cannot be auto-inflated to `critical`; actionable `revision_suggestion` required |
-| `G5` | `statistical_recomputation_integrity` | Re-verifies every `statcheck` and `k/N` percentage entry deterministically |
-| `G6` | `honest_status_and_exceptions` | Forbids `status: "completed"` if any unreadable/corrupt/scanned file exists |
-| `G7` | `scope_and_boundary_honesty` | Verifies explicit `scope_and_boundary_notice` |
-| `G8` | `output_contract_compliance` | Verifies `case_id`, core fields, and all dynamic `/input/case.json` `output_contract` fields |
+| `C1` | `native_contract_and_honesty` | Enforces native `output_contract` required fields, recursive types/enums/nested properties/items, `additionalProperties: false`, native required files, zero `TODO`/`TBD`/placeholder text, and forbids `status: "completed"` when unreadable/corrupt/scanned files exist |
+| `C2` | `evidence_grounding_and_calibration` | Recursively verifies every `{source_file, verbatim_quote}` against live `/input` using minus-preserving PDF/text normalization; rejects trivial `<3` alnum quotes; enforces calibrated `finding_type`/`severity` discipline and grounded evidence on confirmed errors |
+| `C3` | `statistical_recomputation_integrity` | Re-verifies every `statcheck` and `k/N` percentage record in `statistical_verification_ledger.json` at full internal precision |
+| `C4` | `input_bound_reproducibility_seal` | Writes `verification_report.json`, `audit_manifest.json` (binding **both** `/input` SHA-256 and `/app/output` SHA-256), `SHA256SUMS.txt`, and copies standalone `replay_stats_audit.py` |
