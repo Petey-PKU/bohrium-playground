@@ -66,35 +66,44 @@ VERSION_TOKEN_RE = re.compile(
 )
 
 # Compound units FIRST, case-sensitive for mM vs mm and M vs m, supports thousands, sci-notation, ±, and ranges!
-_UNIT_ALT = (
+_UNIT_MULTI_ALT = (
     r"mg/mL|ug/mL|μg/mL|ng/mL|mol/L|mmol/L|umol/L|μmol/L|mA/cm2|mA/cm²|m2/g|m²/g|kJ/mol|J/mol|wt%|at%|vol%|"
-    r"°C|℃|meV|eV|kHz|MHz|GHz|Hz|kPa|MPa|GPa|Pa|bar|atm|mV|V|mA|A|nm|μm|um|mm|cm|mM|μM|uM|mg|kg|g|mL|L|ms|min|hr|h|s|K|M|%"
+    r"°C|℃|meV|eV|kHz|MHz|GHz|Hz|kPa|MPa|GPa|Pa|bar|atm|mV|mA|nm|μm|um|mm|cm|mM|μM|uM|mg|kg|mL|ms|min|hr|"
+    r"毫克|微克|毫升|摄氏度|分钟|小时"
 )
+# Single-letter SI units MUST be preceded by whitespace (prevents 'Figure 2A', '1990s', '100K', '2M', 'Table 1L', 'Version 2V'!)
+_UNIT_SINGLE_SPACED_ALT = r"V|A|g|L|h|s|K|M"
+_UNIT_ALL_RE_PART = r"(?:\s*(?:" + _UNIT_MULTI_ALT + r")|\s+(?:" + _UNIT_SINGLE_SPACED_ALT + r"))"
 _NUM_PAT = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 
 TECH_ID_RE = re.compile(
     r"(?:10\.\d{4,9}/[-._;()/:A-Za-z0-9]+|"
     r"[A-Z]{2,8}[-_]\d{2,}[A-Za-z0-9_-]*|"
-    + _NUM_PAT + r"\s*(?:" + _UNIT_ALT + r")(?![A-Za-z0-9_/]))",
+    + _NUM_PAT + r"\s*(?:" + _UNIT_MULTI_ALT + r")(?![A-Za-z0-9_/]))",
 )
 
-# Match: (1) range `25-30 °C` or `25–30 °C`, (2) value ± unc `20 ± 1 °C`, or (3) single quantity `1.2e-2 mV`, `1,200 mg`
-# Lookbehind prevents identifier hyphens like `CAT-740,740 °C` from being misread as `740,740 °C`!
+# Match: (1) range `25-30 °C`, (2) value ± unc `20 ± 1 °C`, or (3) single quantity `1.2e-2 mV`, `1,200 mg`, `15毫克`
+# Lookbehinds exclude identifiers (`CAT-740,740 °C`) and section/figure labels (`Figure 2 A`, `Table 1 L`).
+_NON_LABEL_LB = r"(?<![A-Za-z0-9_])(?<![A-Za-z]-)(?<!Figure )(?<!Fig\. )(?<!Table )(?<!Panel )(?<!Section )(?<!Appendix )"
 QUANTITY_RANGE_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?<![A-Za-z]-)(" + _NUM_PAT + r")\s*(?:[-–—~]|to)\s*(" + _NUM_PAT + r")\s*(" + _UNIT_ALT + r")(?![A-Za-z0-9_/])"
+    _NON_LABEL_LB + r"(" + _NUM_PAT + r")\s*(?:[-–—~]|to)\s*(" + _NUM_PAT + r")" + _UNIT_ALL_RE_PART + r"(?![A-Za-z0-9_/])"
 )
 QUANTITY_PM_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?<![A-Za-z]-)(" + _NUM_PAT + r")\s*(?:±|\+/-)\s*(" + _NUM_PAT + r")\s*(" + _UNIT_ALT + r")(?![A-Za-z0-9_/])"
+    _NON_LABEL_LB + r"(" + _NUM_PAT + r")\s*(?:±|\+/-)\s*(" + _NUM_PAT + r")" + _UNIT_ALL_RE_PART + r"(?![A-Za-z0-9_/])"
 )
 QUANTITY_SINGLE_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?<![A-Za-z]-)(" + _NUM_PAT + r")\s*(" + _UNIT_ALT + r")(?![A-Za-z0-9_/])"
+    _NON_LABEL_LB + r"(" + _NUM_PAT + r")" + _UNIT_ALL_RE_PART + r"(?![A-Za-z0-9_/])"
 )
 
 _CASE_SENSITIVE_UNITS = {"mM", "mm", "M", "m", "mV", "V", "mA", "A", "mL", "L", "K", "s", "g", "mg", "kg"}
+_ZH_UNIT_MAP = {"毫克": "mg", "微克": "ug", "毫升": "mL", "摄氏度": "°C", "分钟": "min", "小时": "h"}
 
 
 def _canon_unit(u: str) -> str:
-    u2 = u.replace("℃", "°C").replace("m²/g", "m2/g").replace("mA/cm²", "mA/cm2").replace("μ", "u")
+    u_raw = (u or "").strip()
+    if u_raw in _ZH_UNIT_MAP:
+        return _ZH_UNIT_MAP[u_raw]
+    u2 = u_raw.replace("℃", "°C").replace("m²/g", "m2/g").replace("mA/cm²", "mA/cm2").replace("μ", "u")
     if u2 in _CASE_SENSITIVE_UNITS or "/" in u2:
         return u2
     low = u2.lower()
@@ -301,8 +310,9 @@ def extract_scientific_quantities(text: str) -> List[Tuple[float, str, str]]:
         if _is_covered(s, e):
             continue
         v1, v2 = _parse_num_str(m.group(1)), _parse_num_str(m.group(2))
-        u = _canon_unit(m.group(3))
-        if v1 is not None and v2 is not None:
+        u_str = m.group(0)[m.end(2) - s :].strip()
+        u = _canon_unit(u_str)
+        if v1 is not None and v2 is not None and u:
             out.append((v1, u, m.group(0).strip()))
             out.append((v2, u, m.group(0).strip()))
             covered.append((s, e))
@@ -313,19 +323,21 @@ def extract_scientific_quantities(text: str) -> List[Tuple[float, str, str]]:
         if _is_covered(s, e):
             continue
         v1 = _parse_num_str(m.group(1))
-        u = _canon_unit(m.group(3))
-        if v1 is not None:
+        u_str = m.group(0)[m.end(2) - s :].strip()
+        u = _canon_unit(u_str)
+        if v1 is not None and u:
             out.append((v1, u, m.group(0).strip()))
             covered.append((s, e))
 
-    # 3. Single quantities (`1,200 mg`, `1.2e-2 mV`, `12.5 mg/mL`, `2 mM`, `5.0 bar`)
+    # 3. Single quantities (`1,200 mg`, `1.2e-2 mV`, `12.5 mg/mL`, `2 mM`, `5.0 bar`, `15毫克`)
     for m in QUANTITY_SINGLE_RE.finditer(norm):
         s, e = m.span()
         if _is_covered(s, e):
             continue
         v = _parse_num_str(m.group(1))
-        u = _canon_unit(m.group(2))
-        if v is not None:
+        u_str = m.group(0)[m.end(1) - s :].strip()
+        u = _canon_unit(u_str)
+        if v is not None and u:
             out.append((v, u, m.group(0).strip()))
             covered.append((s, e))
 
@@ -402,15 +414,17 @@ def sniff_file_type(path: pathlib.Path) -> Dict[str, Any]:
             info["is_corrupt"] = True
             info["corrupt_reason"] = f"invalid_zip:{exc}"
 
-    # Strict PDF %%EOF check!
+    # PDF %%EOF check: flag missing %%EOF as recoverable warning if internal objects exist, corrupt only if unreadable/truncated beyond recovery!
     if info["detected_kind"] == "pdf":
         try:
             with path.open("rb") as f:
-                f.seek(max(0, size - 2048))
-                tail = f.read(2048)
+                f.seek(max(0, size - 4096))
+                tail = f.read(4096)
             if b"%%EOF" not in tail:
-                info["is_corrupt"] = True
-                info["corrupt_reason"] = "truncated_pdf_missing_eof"
+                info["pdf_eof_missing"] = True
+                if b"endobj" not in tail and b"endstream" not in tail and b"endobj" not in head:
+                    info["is_corrupt"] = True
+                    info["corrupt_reason"] = "truncated_pdf_missing_eof"
         except Exception as exc:
             info["is_corrupt"] = True
             info["corrupt_reason"] = f"pdf_tail_check_failed:{exc}"
@@ -695,6 +709,10 @@ def extract_coordinate_chunks(
 
     if kind == "pdf":
         pdf_res = _extract_pdf_pages_cascade(path, ocr_budget=ocr_budget)
+        if sniff.get("pdf_eof_missing"):
+            if pdf_res.get("error") or not any((p.get("text") or "").strip() for p in pdf_res.get("pages") or []):
+                return {"full_text": "", "chunks": [], "xlsx_rows": [], "embedded_meta": pdf_res.get("embedded_meta", {}), "method": pdf_res.get("method"), "truncated": False, "warnings": list(pdf_res.get("warnings", [])) + ["truncated_pdf_missing_eof"], "error": pdf_res.get("error") or "truncated_pdf_missing_eof"}
+            pdf_res.setdefault("warnings", []).append("truncated_pdf_eof_recovered")
         if pdf_res.get("error"):
             return {"full_text": "", "chunks": [], "xlsx_rows": [], "embedded_meta": pdf_res.get("embedded_meta", {}), "method": pdf_res.get("method"), "truncated": False, "warnings": pdf_res.get("warnings", []), "error": pdf_res["error"]}
         for p in pdf_res["pages"]:
@@ -985,67 +1003,127 @@ def parse_qa_case_and_questions(input_dir: pathlib.Path) -> Dict[str, Any]:
     case_id = case_data.get("case_id") or case_data.get("id") or case_data.get("task_id") or case_data.get("name") or input_dir.name or "unknown_case"
 
     required_fields: List[str] = []
+    all_contract_properties: List[str] = []
     field_types: Dict[str, Optional[str]] = {}
+    field_nullable: Dict[str, bool] = {}
     required_output_files: List[str] = []
+    additional_properties_allowed = True
     contract_raw = case_data.get("output_contract") or case_data.get("output_schema") or case_data.get("deliverables")
+
+    def _extract_type_and_nullable(spec: Any) -> Tuple[Optional[str], bool]:
+        if not isinstance(spec, dict):
+            return None, False
+        nullable = bool(spec.get("nullable"))
+        raw_t = spec.get("type")
+        if isinstance(raw_t, list):
+            if "null" in raw_t:
+                nullable = True
+            non_null = [str(x) for x in raw_t if str(x) != "null"]
+            return (non_null[0] if non_null else None), nullable
+        if isinstance(raw_t, str):
+            return raw_t, nullable
+        return None, nullable
+
+    def _extract_field_name(item: Any) -> Tuple[Optional[str], Optional[str], bool]:
+        if isinstance(item, str):
+            return item.strip() or None, None, False
+        if isinstance(item, dict):
+            nm = item.get("name") or item.get("key") or item.get("field") or item.get("id")
+            if nm:
+                et, nul = _extract_type_and_nullable(item)
+                return str(nm).strip(), et, nul
+        return None, None, False
+
     if isinstance(contract_raw, dict):
+        if contract_raw.get("additionalProperties") is False:
+            additional_properties_allowed = False
         explicit_req: List[str] = []
         for lk in ("required_fields", "required"):
             if isinstance(contract_raw.get(lk), list):
-                explicit_req.extend(str(x) for x in contract_raw[lk])
+                for x in contract_raw[lk]:
+                    nm, et, nul = _extract_field_name(x)
+                    if nm:
+                        explicit_req.append(nm)
+                        if et:
+                            field_types[nm] = et
+                        if nul:
+                            field_nullable[nm] = True
         prop_names: List[str] = []
         for dk in ("fields", "properties"):
             val = contract_raw.get(dk)
             if isinstance(val, dict):
                 for k, spec in val.items():
-                    prop_names.append(str(k))
-                    field_types[str(k)] = spec.get("type") if isinstance(spec, dict) else None
+                    ks = str(k)
+                    prop_names.append(ks)
+                    et, nul = _extract_type_and_nullable(spec)
+                    if et:
+                        field_types[ks] = et
+                    if nul:
+                        field_nullable[ks] = True
             elif isinstance(val, list):
                 for item in val:
-                    nm = str(item["name"]) if isinstance(item, dict) and item.get("name") else str(item)
-                    explicit_req.append(nm)
-                    if isinstance(item, dict):
-                        field_types[nm] = item.get("type")
+                    nm, et, nul = _extract_field_name(item)
+                    if nm:
+                        explicit_req.append(nm)
+                        prop_names.append(nm)
+                        if et:
+                            field_types[nm] = et
+                        if nul:
+                            field_nullable[nm] = True
         for fk in ("files", "artifacts", "required_files", "expected_files"):
             fv = contract_raw.get(fk)
             if isinstance(fv, list):
                 for item in fv:
-                    if isinstance(item, str):
-                        required_output_files.append(item)
+                    if isinstance(item, str) and item.strip():
+                        required_output_files.append(item.strip())
                     elif isinstance(item, dict) and item.get("path"):
-                        required_output_files.append(str(item["path"]))
+                        required_output_files.append(str(item["path"]).strip())
         if explicit_req:
             required_fields.extend(explicit_req)
         elif prop_names:
             required_fields.extend(prop_names)
+        all_contract_properties.extend(prop_names or explicit_req)
         meta_keys = {
             "required_fields", "required", "fields", "properties", "format", "type",
             "description", "files", "artifacts", "required_files", "expected_files",
             "additionalproperties", "$schema", "title", "definitions", "$defs", "examples",
         }
         for k, spec in contract_raw.items():
-            if k.lower() not in meta_keys:
+            kl = k.lower()
+            if kl not in meta_keys:
                 required_fields.append(str(k))
-                if isinstance(spec, dict) and spec.get("type"):
-                    field_types[str(k)] = spec.get("type")
+                all_contract_properties.append(str(k))
+                et, nul = _extract_type_and_nullable(spec)
+                if et:
+                    field_types[str(k)] = et
+                if nul:
+                    field_nullable[str(k)] = True
     elif isinstance(contract_raw, list):
         for item in contract_raw:
-            nm = str(item["name"]) if isinstance(item, dict) and item.get("name") else str(item)
-            required_fields.append(nm)
-            if isinstance(item, dict) and item.get("type"):
-                field_types[nm] = item.get("type")
+            nm, et, nul = _extract_field_name(item)
+            if nm:
+                required_fields.append(nm)
+                all_contract_properties.append(nm)
+                if et:
+                    field_types[nm] = et
+                if nul:
+                    field_nullable[nm] = True
     clean_fields = list(dict.fromkeys(required_fields))
+    all_props_clean = list(dict.fromkeys(all_contract_properties + clean_fields))
 
-    # Globally unique question/search registry across ALL arrays + companion files + task.md (fixes B-P0-02!)
+    # Globally unique question registry: separate EXPLICIT questions from advisory task.md instructions!
     questions: List[Dict[str, Any]] = []
+    suggested_task_items: List[Dict[str, Any]] = []
     used_ids: Set[str] = set()
     seq = 0
     _hist_q_re = re.compile(
-        r"(?:\bhistorical(?:ly)?\b|\bprevious(?:ly)?\b|\bold(?:er)?\s+version\b|\bsuperseded\b|\bprior\s+version\b|\bchanged\s+from\b|\bin\s+v\d+(?:\.\d+)*\b|历史|旧版|早期版本|之前|原版|曾用|变更前)",
+        r"(?:\bhistorical(?:ly)?\b|\bprevious(?:ly)?\b|\bold(?:er)?\s+version\b|\bsuperseded\b|\bprior\s+version\b|"
+        r"\bchanged\s+from\b|\binitial\s+draft\b|\bdraft\b|\bv\d+(?:\.\d+)*\b|"
+        r"历史|旧版|初稿|草案|早期版本|早期|之前|先前|原版|曾用|变更前|修订前)",
         re.IGNORECASE,
     )
 
-    def add_q(orig_id: Optional[str], qtext: str, qtype: str, source_loc: str, extra: Optional[Dict[str, Any]] = None) -> None:
+    def add_q(orig_id: Optional[str], qtext: str, qtype: str, source_loc: str, compulsory: bool = True, extra: Optional[Dict[str, Any]] = None) -> None:
         nonlocal seq
         qt = qtext.strip()
         if not qt:
@@ -1071,6 +1149,7 @@ def parse_qa_case_and_questions(input_dir: pathlib.Path) -> Dict[str, Any]:
             "original_id": orig_id,
             "question_type": qtype,
             "question": qt,
+            "is_compulsory": compulsory,
             "is_historical_scope": bool(_hist_q_re.search(qt)),
             "source_locator": source_loc,
             "extra": extra or {},
@@ -1081,11 +1160,11 @@ def parse_qa_case_and_questions(input_dir: pathlib.Path) -> Dict[str, Any]:
         if isinstance(qv, list):
             for idx, item in enumerate(qv):
                 if isinstance(item, str):
-                    add_q(None, item, qk, f"case.json#/{qk}/{idx}")
+                    add_q(None, item, qk, f"case.json#/{qk}/{idx}", compulsory=True)
                 elif isinstance(item, dict):
                     qt = item.get("question") or item.get("query") or item.get("prompt") or item.get("text") or ""
                     oid = str(item.get("question_id") or item.get("search_id") or item.get("query_id") or item.get("id") or "").strip() or None
-                    add_q(oid, str(qt), qk, f"case.json#/{qk}/{idx}", item)
+                    add_q(oid, str(qt), qk, f"case.json#/{qk}/{idx}", compulsory=True, extra=item)
 
     for qfile in ("questions.json", "queries.json", "qa_questions.json"):
         qp = input_dir / qfile
@@ -1095,38 +1174,75 @@ def parse_qa_case_and_questions(input_dir: pathlib.Path) -> Dict[str, Any]:
                 qlist = qobj if isinstance(qobj, list) else (qobj.get("questions") or qobj.get("queries") or [])
                 for idx, item in enumerate(qlist):
                     if isinstance(item, str):
-                        add_q(None, item, "companion_questions", f"{qfile}#/{idx}")
+                        add_q(None, item, "companion_questions", f"{qfile}#/{idx}", compulsory=True)
                     elif isinstance(item, dict):
                         qt = item.get("question") or item.get("query") or item.get("prompt") or item.get("text") or ""
                         oid = str(item.get("question_id") or item.get("search_id") or item.get("query_id") or item.get("id") or "").strip() or None
-                        add_q(oid, str(qt), "companion_questions", f"{qfile}#/{idx}", item)
+                        add_q(oid, str(qt), "companion_questions", f"{qfile}#/{idx}", compulsory=True, extra=item)
             except Exception:
                 pass
 
-    # Scan task.md for BOTH explicit questions (?/？, even short ones like '- 温度？') AND imperative search/locate items (NO 'and not questions' trap!)
+    # Scan task.md:
+    # (1) Real questions ending with ?/？ (prefixed OR bare standalone prose question) -> added with original ID if present (compulsory if prefixed/no JSON Qs, else suggested unless no JSON Qs!)
+    # (2) Imperative procedural bullets (Locate/Find/Verify/Report/List...) -> NEVER forced as compulsory QA obligations when explicit questions exist!
+    had_json_questions = len(questions) > 0
     seen_texts = {re.sub(r"\s+", " ", q["question"]).strip().lower() for q in questions}
     if task_text:
         for lno, ln in enumerate(task_text.splitlines(), 1):
             s = ln.strip()
-            m_q = re.match(r"^(?:[-*]\s+|(?:Q\d+|S\d+|问题\s*\d+|\d+[.)、])\s*[:：]?\s*)(.{2,280}[？?])$", s)
+            if not s or s.startswith("#"):
+                continue
+            m_qid = re.match(r"^(?:[-*]\s+)?((?:Q|S)\d+)\s*[:：.)]\s*(.{2,280}[？?])$", s)
+            m_q = re.match(r"^(?:[-*]\s+|(?:问题\s*\d+|\d+[.)、])\s*[:：]?\s*)(.{2,280}[？?])$", s)
+            m_bare_q = re.match(r"^([^#>*`\[\]]{4,280}[？?])$", s) if (not m_qid and not m_q and s.endswith(("?", "？"))) else None
             m_imp = re.match(
                 r"^(?:[-*]|\d+[.)、])\s+((?:(?:Locate|Find|Search|Verify|Report|Identify|Retrieve|List)\b|查明|查找|定位|核实|检索|找出|列出).{4,240})$",
                 s,
                 re.IGNORECASE,
             )
-            cand = m_q.group(1).strip() if m_q else (m_imp.group(1).strip() if m_imp else None)
-            if cand and re.sub(r"\s+", " ", cand).strip().lower() not in seen_texts:
-                seen_texts.add(re.sub(r"\s+", " ", cand).strip().lower())
-                add_q(None, cand, "task_md_item", f"task.md#L{lno}")
+            if m_qid:
+                oid_m, cand = m_qid.group(1).strip(), m_qid.group(2).strip()
+                norm_c = re.sub(r"\s+", " ", cand).strip().lower()
+                if norm_c not in seen_texts:
+                    seen_texts.add(norm_c)
+                    add_q(oid_m, cand, "task_md_question", f"task.md#L{lno}", compulsory=True)
+            elif m_q or m_bare_q:
+                cand = (m_q.group(1) if m_q else m_bare_q.group(1)).strip()
+                norm_c = re.sub(r"\s+", " ", cand).strip().lower()
+                if norm_c not in seen_texts:
+                    seen_texts.add(norm_c)
+                    add_q(None, cand, "task_md_question", f"task.md#L{lno}", compulsory=(not had_json_questions or bool(m_q)))
+            elif m_imp:
+                cand = m_imp.group(1).strip()
+                norm_c = re.sub(r"\s+", " ", cand).strip().lower()
+                if norm_c not in seen_texts:
+                    suggested_task_items.append({"text": cand, "source_locator": f"task.md#L{lno}"})
+
+    # Only fall back to imperative search items if ZERO actual questions were discovered anywhere!
+    if not questions and suggested_task_items:
+        for item in suggested_task_items:
+            if re.match(r"^(?:Locate|Find|Search|Retrieve|查找|检索|找出|定位|查明)\b", item["text"], re.IGNORECASE):
+                add_q(None, item["text"], "task_md_search_fallback", item["source_locator"], compulsory=False)
+
+    # Detect explicit non-disclosure policy in workorder
+    non_disclosure_workorder = bool(
+        re.search(r"(do\s+not\s+(?:publish|disclose|expose|quote)|prohibit.*disclos|confidential.*not\s+publish|禁止公开|不得披露|保密.*不得公开)", task_text + " " + json.dumps(case_data.get("permissions_policy") or case_data.get("access_rules") or "", ensure_ascii=False), re.IGNORECASE)
+    )
 
     return {
         "case_id": str(case_id),
         "case_json": case_data,
         "task_md_full": task_text,
+        "output_contract_raw": contract_raw,
         "output_contract_fields": clean_fields,
+        "output_contract_all_properties": all_props_clean,
         "output_contract_types": field_types,
+        "output_contract_nullable": field_nullable,
+        "additional_properties_allowed": additional_properties_allowed,
         "required_output_files": list(dict.fromkeys(required_output_files)),
         "questions": questions,
+        "suggested_task_items": suggested_task_items,
+        "non_disclosure_workorder": non_disclosure_workorder,
     }
 
 

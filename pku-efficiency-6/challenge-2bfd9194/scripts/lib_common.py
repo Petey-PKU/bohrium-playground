@@ -297,15 +297,17 @@ def sniff_file_type(path: pathlib.Path) -> Dict[str, Any]:
             info["is_corrupt"] = True
             info["corrupt_reason"] = f"invalid_zip:{exc}"
 
-    # Strict PDF structural check: valid PDF MUST end with %%EOF within last 2048 bytes!
+    # PDF structural check: mark missing %%EOF recoverable if PDF objects exist, corrupt if severely truncated!
     if info["detected_kind"] == "pdf":
         try:
             with path.open("rb") as f:
-                f.seek(max(0, size - 2048))
-                tail = f.read(2048)
+                f.seek(max(0, size - 4096))
+                tail = f.read(4096)
             if b"%%EOF" not in tail:
-                info["is_corrupt"] = True
-                info["corrupt_reason"] = "truncated_pdf_missing_eof"
+                info["pdf_eof_missing"] = True
+                if b"endobj" not in tail and b"endstream" not in tail and b"endobj" not in head:
+                    info["is_corrupt"] = True
+                    info["corrupt_reason"] = "truncated_pdf_missing_eof"
         except Exception as exc:
             info["is_corrupt"] = True
             info["corrupt_reason"] = f"pdf_tail_check_failed:{exc}"
@@ -766,6 +768,10 @@ def extract_document_content(
                 break
         if res is None:
             res = _extract_pdf_pure_python(path)
+        if sniff.get("pdf_eof_missing"):
+            if res.get("error") or not (res.get("text") or "").strip():
+                return {"text": "", "pages": [], "embedded_meta": res.get("embedded_meta", {}), "method": res.get("method"), "truncated": False, "eligible_for_content_equivalence": False, "warnings": list(res.get("warnings", [])) + ["truncated_pdf_missing_eof"], "error": res.get("error") or "truncated_pdf_missing_eof"}
+            res.setdefault("warnings", []).append("truncated_pdf_eof_recovered")
 
         low_pages = res.get("low_text_pages") or []
         if low_pages and not res.get("error") and ocr_budget is not None:

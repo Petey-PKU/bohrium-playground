@@ -89,10 +89,10 @@ def evaluate_all() -> Dict[str, Any]:
             # Stage 1 (read-only audit + checkpoints)
             run_cmd([sys.executable, str(SCRIPTS_DIR / "steward_engine.py"), "--input", str(corpus), "--work", str(work), "--output", str(out)])
 
-            # A01: Stage 3 WITHOUT supplying required 'answers' contract field -> Gate G7 MUST FAIL (zero placeholder pass!)
+            # A01: Stage 2 WITHOUT supplying required 'answers' contract field -> Gate G7 MUST FAIL (zero placeholder pass!)
             a01_proc = run_cmd([sys.executable, str(SCRIPTS_DIR / "finalize_and_verify.py"), "--work", str(work), "--output", str(out)], expect_rc=2)
             a01_rep = json.loads(a01_proc.stdout)
-            a01_pass = any(g["gate"] == "G7_workorder_and_contract_zero_placeholder" for g in a01_rep["failed_gates"])
+            a01_pass = "G7_native_contract_and_zero_placeholder" in (a01_rep.get("failed_gates") or [])
             assert a01_pass, f"A01 failed: expected G7 failure on missing 'answers', got {a01_rep}"
 
             # Check initial manifest/lineage invariants before overrides
@@ -234,7 +234,7 @@ def evaluate_all() -> Dict[str, Any]:
             ptr_path.write_text("{}\n", encoding="utf-8")
             a07_proc = run_cmd([sys.executable, str(out / "replay_verify.py"), "--output-dir", str(out), "--input-dir", str(corpus)], expect_rc=2)
             a07_rep = json.loads(a07_proc.stdout)
-            a07_pass = not next(g for g in a07_rep["gates"] if g["gate"] == "G3_sha256_and_alias_pointer_integrity")["passed"]
+            a07_pass = not next(g for g in a07_rep["gates"] if g["gate"] == "G3_sha256_alias_and_operations_integrity")["passed"]
             assert a07_pass, "A07 failed: tampered alias pointer {} was not caught by Gate G3!"
             ptr_path.write_text(orig_ptr, encoding="utf-8")
 
@@ -402,6 +402,89 @@ def evaluate_all() -> Dict[str, Any]:
             )
             assert a16_pass, f"A16 failed: rej={exc16['rejected_overrides']}, y_doi={m16['y/a.txt']['metadata']['doi']['value']}"
 
+            # --- v3.0 Real-Workorder & Ergonomics Regressions A17-A20 ---
+            # A17: Real restore execution (`Recover mirror/renamed.md to restored/Orion.md`) + exact custom_target_paths + preserved extra library file!
+            c17 = tmp / "case_a17"
+            (c17 / "lab").mkdir(parents=True)
+            (c17 / "mirror").mkdir(parents=True)
+            (c17 / "lab/orion_v1.md").write_text("# Orion Protocol\nVersion: v1.0\nExposure: 20 ms\n", encoding="utf-8")
+            (c17 / "lab/orion_v2.md").write_text("# Orion Protocol\nVersion: v2.0\nExposure: 30 ms\n", encoding="utf-8")
+            (c17 / "mirror/renamed.md").write_text("# Orion Protocol\nVersion: v2.0\nExposure: 30 ms\n", encoding="utf-8")
+            (c17 / "admin.md").write_text("# Admin Notes\nlab/orion_v2.md supersedes lab/orion_v1.md.\n", encoding="utf-8")
+            (c17 / "meta.csv").write_text("file_path,project_id\nlab/orion_v2.md,P7\n", encoding="utf-8")
+            (c17 / "confidential_secret.txt").write_text("SECRET_NO_DISCLOSE_999\n", encoding="utf-8")
+            (c17 / "case.json").write_text(json.dumps({
+                "case_id": "a17_v3_workorder",
+                "searches": [{"id": "S1", "query": "Locate current version for orion_v1.md"}],
+                "output_contract": {
+                    "required": ["case_id", "summary", "verification", "recovery_operations", "nullable_note"],
+                    "properties": {
+                        "case_id": {"type": "string"},
+                        "summary": {"type": "string"},
+                        "verification": {"type": "object"},
+                        "recovery_operations": {"type": "array"},
+                        "nullable_note": {"type": ["string", "null"]},
+                    },
+                    "required_files": ["restored/Orion.md", "archive/P7/My Report.PDF", "library/export/list.txt", "verification_report.json"],
+                    "additionalProperties": False,
+                },
+            }), encoding="utf-8")
+            (c17 / "task.md").write_text("# Task\n- Recover mirror/renamed.md to restored/Orion.md\n", encoding="utf-8")
+            w17, o17 = tmp / "w17", tmp / "o17"
+            s17 = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "steward_engine.py"), "--input", str(c17), "--work", str(w17), "--output", str(o17)]).stdout)
+            (o17 / "library/export").mkdir(parents=True, exist_ok=True)
+            (o17 / "library/export/list.txt").write_text("custom export\n", encoding="utf-8")
+            (w17 / "reviewed_decisions.json").write_text(json.dumps({
+                "custom_target_paths": {"lab/orion_v2.md": "archive/P7/My Report.PDF"},
+                "contract_field_values": {"case_id": "a17_v3_workorder", "summary": "Restored Orion.md and archived v2.", "nullable_note": None},
+            }), encoding="utf-8")
+            run_cmd([sys.executable, str(SCRIPTS_DIR / "finalize_and_verify.py"), "--work", str(w17), "--output", str(o17)], expect_rc=0)
+            run_cmd([sys.executable, str(o17 / "replay_verify.py"), "--output-dir", str(o17), "--input-dir", str(c17)], expect_rc=0)
+            a17_pass = (
+                s17["early_materialized"] >= 4
+                and (o17 / "restored/Orion.md").is_file()
+                and (o17 / "archive/P7/My Report.PDF").is_file()
+                and (o17 / "library/export/list.txt").is_file()
+            )
+            assert a17_pass, "A17 failed!"
+
+            # A18: 9 independent reports sharing template stay 9 separate docs + current-version search puts orion_v2.md #1!
+            c18 = tmp / "case_a18"
+            c18.mkdir()
+            boiler = "Standard Laboratory Assay Protocol calibrated weekly at 25 C under nitrogen flow with mass spectrometer readout.\n"
+            for idx_r in range(1, 10):
+                (c18 / f"report_sample_{idx_r:02d}.md").write_text(f"# Sample {idx_r:02d} Independent Report\n{boiler}Sample ID: SMP-{idx_r:03d}\nYield: {50 + idx_r}%\n", encoding="utf-8")
+            (c18 / "case.json").write_text(json.dumps({"case_id": "a18_nine_independent"}), encoding="utf-8")
+            w18, o18 = tmp / "w18", tmp / "o18"
+            s18 = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "steward_engine.py"), "--input", str(c18), "--work", str(w18), "--output", str(o18)]).stdout)
+            run_cmd([sys.executable, str(SCRIPTS_DIR / "finalize_and_verify.py"), "--work", str(w18), "--output", str(o18)], expect_rc=0)
+            sr17 = json.loads((o17 / "search_results.json").read_text(encoding="utf-8"))["results"][0]
+            a18_pass = (
+                s18["logical_documents"] == 9
+                and sr17["hits"][0]["source_rel_path"] == "lab/orion_v2.md"
+                and "lab/orion_v1.md" in (sr17["hits"][0].get("forwarded_from_superseded") or [])
+            )
+            assert a18_pass, f"A18 failed: docs={s18['logical_documents']}, top_hit={sr17['hits'][0]}"
+
+            # A19: Closed native schema (summary:string, verification:object, nullable_note:null, additionalProperties:false) passes completed 8/8 without review_completed!
+            res17 = json.loads((o17 / "result.json").read_text(encoding="utf-8"))
+            a19_pass = (
+                set(res17.keys()) == {"case_id", "summary", "verification", "recovery_operations", "nullable_note"}
+                and res17["verification"]["overall_pass"] is True
+                and json.loads((o17 / "requirement_coverage.json").read_text(encoding="utf-8"))["status"] == "completed"
+            )
+            assert a19_pass, f"A19 failed: keys={set(res17.keys())}, ver={res17.get('verification')}"
+
+            # A20: Disclosure isolation (confidential_secret.txt not published/leaked) + companion metadata non-bleed (P7 only on v2, not v1)!
+            m17 = {f["source_rel_path"]: f for f in json.loads((o17 / "manifest.json").read_text(encoding="utf-8"))["files"]}
+            a20_pass = (
+                m17["lab/orion_v2.md"]["metadata"]["project_id"]["value"] == "P7"
+                and m17["lab/orion_v1.md"]["metadata"]["project_id"]["value"] is None
+                and m17["confidential_secret.txt"]["target_rel_path"] is None
+                and "SECRET_NO_DISCLOSE_999" not in (o17 / "metadata_catalog.csv").read_text(encoding="utf-8")
+            )
+            assert a20_pass, "A20 failed!"
+
             # Compute ALL Skill metrics dynamically from real output artifacts (ZERO hardcoded constants!)
             final_res = json.loads((out / "result.json").read_text(encoding="utf-8"))
             final_by_rel = {f["source_rel_path"]: f for f in m_final["files"]}
@@ -426,7 +509,7 @@ def evaluate_all() -> Dict[str, Any]:
             return {
                 "overall_pass": True,
                 "engine_elapsed_sec": elapsed_engine,
-                "negative_controls_A01_A16": {
+                "negative_controls_A01_A20": {
                     "A01_placeholder_rejected": a01_pass,
                     "A02_obsolete_singleton_no_canonical": a02_pass,
                     "A03_partial_order_no_forged_edge": a03_pass,
@@ -443,10 +526,14 @@ def evaluate_all() -> Dict[str, Any]:
                     "A14_same_byte_admin_and_mark_canonical": a14_pass,
                     "A15_three_node_reversal_and_alias_dedup": a15_pass,
                     "A16_real_quote_fake_val_and_path_isolation": a16_pass,
+                    "A17_real_restore_exact_custom_path_preserve_extra": a17_pass,
+                    "A18_nine_independent_docs_and_current_search_rank1": a18_pass,
+                    "A19_closed_native_schema_without_review_blocker": a19_pass,
+                    "A20_disclosure_isolation_and_companion_non_bleed": a20_pass,
                 },
                 "computed_ablation": {
                     "naive_baseline": baseline_metrics,
-                    "skill_v2_computed_from_artifacts": skill_computed_metrics,
+                    "skill_v3_computed_from_artifacts": skill_computed_metrics,
                 },
             }
         finally:

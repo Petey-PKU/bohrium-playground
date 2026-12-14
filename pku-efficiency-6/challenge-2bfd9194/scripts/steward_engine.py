@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Stage-1 read-only audit, identity analysis & checkpoint engine for challenge-2bfd9194 v2.0.
+"""Stage-1 read-only audit, identity analysis & safe early checkpoint engine for challenge-2bfd9194 v3.0.
 
-Key v2.0 architectural upgrade:
-- Stage 1 performs ZERO premature disk materialization into /app/output/library/!
-- Writes incremental atomic checkpoints (Checkpoint 0 workorder -> Checkpoint 1 inventory ->
-  Checkpoint 2 extracted evidence + proposed actions + review_queue.json) into /app/work and
-  early partial /app/output/result.json.
-- Stage 3 (finalize_and_verify.py) builds the final directory tree and ALL derived artifacts
-  once from ONE authoritative state so semantic decisions NEVER cause cycles or disk desync!
-- Also provides fast `--query` and `--read-doc` inspection helpers for DeepSeek Harness.
+Key v3.0 capabilities:
+- Read-only /input inventory (4-tuple permissions, symlink confinement, recoverable PDF %%EOF,
+  SHA-256 cached extraction, budgeted OCR) with strict disclosure isolation.
+- Evidence-backed document identity & partial-order administrative DAG (moderate text similarity
+  surfaced as candidates instead of over-merging independent reports).
+- Immediate safe early checkpoint materialization of unambiguous readable authorized files into
+  `/app/output/library/` + initial `manifest.json` & `SHA256SUMS.txt` + partial `result.json`,
+  protecting deliverables even if execution is interrupted before Stage 2.
+- Compact `review_digest.md` with native `output_contract`, `requested_operations`, and `--query`/`--read-doc`.
 """
 
 from __future__ import annotations
@@ -255,6 +256,7 @@ def inventory_input_tree(
                 "permissions_octal": eff_mode_oct, "posix_mode": eff_mode_oct,
                 "declared_access_policy": declared_permissions_policy,
                 "effective_readability": True, "authorized_for_processing": True, "authorized_for_disclosure": auth_disclosure,
+                "disclosure_prohibited": restricted_name,
                 "readable": True, "size_bytes": size_bytes, "mtime_iso": mtime_iso, "sha256": digest,
                 "sniff": sniff, "disposition_hint": "normal",
             }
@@ -308,19 +310,24 @@ def _build_review_queue_and_digest(
         queue.append({"queue_id": f"REV-{len(queue)+1:02d}", "kind": "verify_contract_field", "field": cf["name"], "expected_type": cf["expected_type"], "action": f"Ensure result.json['{cf['name']}'] holds genuine case-specific content (no placeholders)."})
 
     lines: List[str] = [
-        f"# Research Library Review Dossier — `{workorder['case_id']}`",
+        f"# Research Library Review Dossier (v3.0) — `{workorder['case_id']}`",
         "",
-        "## 1. Workorder & Output Contract (READ FULL `/input/case.json` AND `/input/task.md` FIRST!)",
-        f"- `case_id`: `{workorder['case_id']}`",
+        "## 1. Native Workorder & Output Contract (Read `/input/case.json` & `/input/task.md` Completely)",
+        f"- `case_id`: `{workorder['case_id']}` | `additionalProperties`: `{workorder.get('additional_properties_allowed', True)}`",
         f"- `output_contract_fields`: `{json.dumps([c['name'] for c in workorder['output_contract_fields']], ensure_ascii=False)}`",
         f"- `required_output_files`: `{json.dumps(workorder['required_output_files'], ensure_ascii=False)}`",
-        f"- `directory_rules`: `{json.dumps(workorder['rules'].get('directory_rules'), ensure_ascii=False)}`",
-        f"- `naming_rules`: `{json.dumps(workorder['rules'].get('naming_rules'), ensure_ascii=False)}`",
-        f"- `searches_and_questions`: **{len(workorder['searches_and_questions'])}** | `review_queue_items`: **{len(queue)}**",
-        "",
-        "## 2. Administrative Version Notes & Companion Metadata Tables",
+        f"- `requested_operations`: **{len(workorder.get('requested_operations') or [])}** | `searches_and_questions`: **{len(workorder['searches_and_questions'])}**",
+        f"- `directory_rules`: `{json.dumps(workorder['rules'].get('directory_rules'), ensure_ascii=False)}` | `naming_rules`: `{json.dumps(workorder['rules'].get('naming_rules'), ensure_ascii=False)}`",
     ]
-    admin_recs = [r for r in records if r["readable"] and metadata_map[r["file_id"]]["fields"]["doc_type"]["value"] in ("admin_notes_and_manifests", "metadata_and_tables")]
+    if workorder.get("output_contract_raw") is not None:
+        raw_c = json.dumps(workorder["output_contract_raw"], ensure_ascii=False)
+        lines.append(f"- `native_output_contract_raw`: `{raw_c[:1200]}`" + (" ..." if len(raw_c) > 1200 else ""))
+    if workorder.get("requested_operations"):
+        lines.append("\n### Requested Recovery / Restoration Operations (Auto-Queued for Stage 2 Execution)")
+        for op in workorder["requested_operations"]:
+            lines.append(f"- `{op['operation_id']}` `{op['action']}` `{op['source']}` -> `{op['destination']}` ({op['source_locator']})")
+    lines.append("\n## 2. Administrative Version Notes & Companion Metadata Tables")
+    admin_recs = [r for r in records if r["readable"] and r.get("authorized_for_disclosure", True) and metadata_map[r["file_id"]]["fields"]["doc_type"]["value"] in ("admin_notes_and_manifests", "metadata_and_tables")]
     if not admin_recs:
         lines.append("- None auto-classified; inspect document cards below.")
     else:
@@ -347,12 +354,12 @@ def _build_review_queue_and_digest(
             r = by_id[fid]
             mf = metadata_map[fid]["fields"]
             ext = extractions[fid]
-            head_snip = re.sub(r"\s+", " ", (ext.get("text") or "")[:420]).strip()
+            allow_disc = bool(r.get("authorized_for_disclosure", True))
+            head_snip = re.sub(r"\s+", " ", (ext.get("text") or "")[:360]).strip() if allow_disc else "[REDACTED: authorized_for_disclosure=false]"
             lines.append(
                 f"- `{fid}` `{r['rel_path']}` | `{m['version_status']}` (superseded_by=`{m['superseded_by']}`) | "
                 f"kind=`{r['sniff']['detected_kind']}` | perm=`{r['posix_mode']}` | sha=`{m['sha256_prefix']}` | "
-                f"title=`{mf['title']['value']}` | authors=`{mf['authors']['value']}` | year=`{mf['year']['value']}` | "
-                f"ver=`{mf['internal_version']['value']}` | doi=`{mf['doi']['value']}`"
+                f"title=`{mf['title']['value']}` | year=`{mf['year']['value']}` | ver=`{mf['internal_version']['value']}` | doi=`{mf['doi']['value']}`"
             )
             if head_snip:
                 lines.append(f"  - snippet: `{head_snip}`")
@@ -365,12 +372,18 @@ def _build_review_queue_and_digest(
                 ds = f" | sim={d['line_similarity']} delta_lines={d['delta_lines']}"
             lines.append(f"- **Edge**: `{e['from_id']}` --`{e['relation']}`--> `{e['to_id']}` signals={e['signals']}{ds}")
 
+    if identity.get("similarity_candidates"):
+        lines.append("\n### Similarity Candidates (Kept Independent Unless Linked)")
+        for sc in identity["similarity_candidates"][:10]:
+            lines.append(f"- `{sc['path_a']}` ({sc['file_id_a']}) <-> `{sc['path_b']}` ({sc['file_id_b']}) Jaccard={sc['jaccard_similarity']}")
+
     if search_results:
-        lines.append("\n## 4. Executed Workorder Searches (Alias-Forwarding)")
+        lines.append("\n## 4. Executed Workorder Searches (Intent-Aware Alias Forwarding)")
         for sr in search_results:
-            lines.append(f"- **`{sr['query_id']}`** ({sr['status']}): {sr['query']}")
+            lines.append(f"- **`{sr['query_id']}`** ({sr['status']}, intent={sr.get('query_intent')}): {sr['query']}")
             for h in sr["hits"][:3]:
-                lines.append(f"  - hit `{h['file_id']}` (`{h['source_rel_path']}`, {h['version_status']}, score={h['score']}, alias={h['alias_matched']}): `{h['excerpt'][:180]}`")
+                fwd = f" forwarded_from={h['forwarded_from_superseded']}" if h.get("forwarded_from_superseded") else ""
+                lines.append(f"  - hit `{h['file_id']}` (`{h['source_rel_path']}`, {h['version_status']}, score={h['score']}{fwd}): `{h['excerpt'][:180]}`")
             if sr["blocked_matches"]:
                 lines.append(f"  - blocked: `{json.dumps(sr['blocked_matches'], ensure_ascii=False)}`")
 
@@ -382,22 +395,22 @@ def _build_review_queue_and_digest(
             lines.append(f"- `[error]` `{amb['error_code']}` `{amb['source']}`: {json.dumps(amb, ensure_ascii=False)}")
 
     lines.append("""
-## 6. Stage-3 Decision Schema (`/app/work/reviewed_decisions.json`)
-After reviewing actual sources, write `/app/work/reviewed_decisions.json` (set `review_completed: true`; paths in `custom_target_paths` are relative to `library/`):
+## 6. Stage-2 Decision & Operation Schema (`/app/work/reviewed_decisions.json`)
+Specify any recovery operations, version/split decisions, metadata updates, exact output-relative `custom_target_paths`, native `contract_field_values`, or full closed-schema `native_result`:
 ```json
 {
-  "review_completed": true,
+  "operations": [
+    {"action": "restore", "source": "mirror/renamed.md", "destination": "restored/Orion.md"}
+  ],
   "version_decisions": [
-    {"decision_id": "D01", "newer_file_id": "F0003", "older_file_id": "F0001", "relation": "administratively_supersedes", "evidence_source": "admin_version_notes.md", "evidence_locator": "L3", "reason": "..."}
+    {"newer_file": "lab/orion_v2.md", "older_file": "lab/orion_v1.md", "relation": "administratively_supersedes", "reason": "Confirmed by admin notes"},
+    {"relation": "separate_documents", "files": ["report_a.md", "report_b.md"], "reason": "Independent reports sharing template"}
   ],
   "resolved_ambiguities": [],
-  "metadata_decisions": {
-    "F0001": {
-      "title": {"value": "...", "source_file": "...", "source_locator": "page:1", "evidence_quote": "exact text containing proposed value", "method": "llm_verified_from_source"}
-    }
-  },
-  "custom_target_paths": {},
+  "metadata_decisions": {},
+  "custom_target_paths": {"lab/orion_v2.md": "archive/P7/My Report.PDF"},
   "contract_field_values": {},
+  "native_result": null,
   "search_answers": [],
   "uncertainty_notes": []
 }
@@ -487,7 +500,12 @@ def run_stage1(input_dir: pathlib.Path, work_dir: pathlib.Path, output_dir: path
         texts[fid] = ext.get("text") or ""
 
         if ext.get("error"):
-            exceptions.append({"error_code": "ERR_EXTRACTION_FAILED", "file_id": fid, "path": r["rel_path"], "severity": "warning", "reason": str(ext["error"]), "recovery_action": "Inspect file encryption/corruption.", "recorded_at": utc_now_iso()})
+            if r["sniff"].get("pdf_eof_missing") and ext.get("error") == "truncated_pdf_missing_eof":
+                r["sniff"]["is_corrupt"] = True
+                r["sniff"]["corrupt_reason"] = "truncated_pdf_missing_eof"
+                exceptions.append({"error_code": "ERR_CORRUPT_FILE", "file_id": fid, "path": r["rel_path"], "severity": "error", "reason": "truncated_pdf_missing_eof (unrecoverable)", "recovery_action": "Provide intact PDF file copy.", "recorded_at": utc_now_iso()})
+            else:
+                exceptions.append({"error_code": "ERR_EXTRACTION_FAILED", "file_id": fid, "path": r["rel_path"], "severity": "warning", "reason": str(ext["error"]), "recovery_action": "Inspect file encryption/corruption.", "recorded_at": utc_now_iso()})
         if ext.get("truncated"):
             exceptions.append({"error_code": "WARN_CONTENT_TRUNCATED", "file_id": fid, "path": r["rel_path"], "severity": "warning", "reason": f"Content truncated during extraction ({ext.get('warnings')}); excluded from content-equivalence deduplication.", "recovery_action": "Inspect remaining pages/bytes directly if needed.", "recorded_at": utc_now_iso()})
         for w in ext.get("warnings") or []:
@@ -495,6 +513,19 @@ def run_stage1(input_dir: pathlib.Path, work_dir: pathlib.Path, output_dir: path
                 exceptions.append({"error_code": "ERR_SCANNED_NO_TEXT", "file_id": fid, "path": r["rel_path"], "severity": "warning", "reason": f"PDF contains low/no text layer ({w}).", "recovery_action": "Run OCR with matching language pack on listed pages.", "recorded_at": utc_now_iso()})
             elif w == "ocr_global_budget_exhausted":
                 exceptions.append({"error_code": "ERR_OCR_BUDGET_EXCEEDED", "file_id": fid, "path": r["rel_path"], "severity": "warning", "reason": "Global 120s OCR budget exhausted before completing remaining scanned pages.", "recovery_action": "Run targeted offline OCR on listed scanned pages.", "recorded_at": utc_now_iso()})
+            elif w == "truncated_pdf_eof_recovered":
+                exceptions.append({"error_code": "WARN_PDF_EOF_RECOVERED", "file_id": fid, "path": r["rel_path"], "severity": "warning", "reason": "PDF lacked trailing %%EOF marker but readable pages were recovered in read-only mode.", "recovery_action": "Verify PDF completeness against original source if needed.", "recorded_at": utc_now_iso()})
+
+    # Refresh immutable_inventory.json after extraction so unrecoverable truncated PDFs carry updated is_corrupt flags!
+    write_json_atomic(work_dir / "immutable_inventory.json", {
+        "case_id": workorder["case_id"],
+        "input_dir": str(input_dir),
+        "generated_at": utc_now_iso(),
+        "control_files_excluded": inv["control_files"],
+        "empty_directories": inv["empty_dirs"],
+        "records": records,
+        "exceptions": exceptions,
+    })
 
     # Provenance-tagged metadata + 4-entity identity & partial-order version DAG
     companion_index = extract_companion_metadata(records, extractions)
@@ -552,37 +583,70 @@ def run_stage1(input_dir: pathlib.Path, work_dir: pathlib.Path, output_dir: path
         "tools": tools,
     })
 
-    # Checkpoint 2: Stage 1 analysis complete (honest partial until Stage 3 materialization & verification!)
+    # Safe Early Checkpoint Materialization (resilient partial archive right after Stage 1, refined atomically in Stage 2!)
+    from finalize_and_verify import _materialize_atomic  # noqa: E402
+    early_repairs: List[Dict[str, Any]] = []
+    early_mat = _materialize_atomic(records, metadata_map, identity, work_dir, output_dir, dir_template, {}, op_log, early_repairs)
+    early_files = [
+        {
+            "file_id": r["file_id"],
+            "document_id": identity["file_version_info"][r["file_id"]]["document_id"],
+            "source_rel_path": r["rel_path"],
+            "target_rel_path": early_mat["placements_by_id"][r["file_id"]]["target_rel_path"],
+            "disposition": early_mat["placements_by_id"][r["file_id"]]["disposition"],
+            "source_sha256": r["sha256"],
+            "hash_verified": early_mat["placements_by_id"][r["file_id"]]["hash_verified"],
+        }
+        for r in records
+    ]
+    write_json_atomic(output_dir / "manifest.json", {
+        "schema_version": "research-library-steward/v3-early",
+        "case_id": workorder["case_id"],
+        "generated_at": utc_now_iso(),
+        "input_dir": str(input_dir),
+        "accounting": {"total_discovered": len(records), **early_mat["counts"]},
+        "files": early_files,
+    })
+
+    # Checkpoint 2: Stage 1 analysis + early safe materialization complete (honest partial until Stage 2 finalize!)
     ckpt2 = {
         "case_id": workorder["case_id"],
         "status": "partial",
-        "stage": "checkpoint_2_stage1_analysis_complete",
+        "stage": "checkpoint_2_stage1_early_materialized",
         "generated_at": utc_now_iso(),
         "summary": {
             "total_discovered": len(records),
+            "early_materialized_count": early_mat["counts"].get("ingested", 0) + early_mat["counts"].get("quarantined", 0) + early_mat["counts"].get("deduplicated_alias", 0),
             "logical_documents": len(identity["documents"]),
             "exact_duplicate_groups": len(identity["exact_duplicate_groups"]),
             "alternate_representation_groups": len(identity["alternate_representation_groups"]),
+            "requested_operations": len(workorder.get("requested_operations") or []),
             "searches_executed": len(search_results),
             "exceptions_count": len(exceptions),
-            "review_queue_count": len(review_queue),
         },
-        "artifacts": {"review_digest": str(work_dir / "review_digest.md"), "review_queue": str(work_dir / "review_queue.json")},
+        "artifacts": {
+            "library_root": "library/",
+            "manifest": "manifest.json",
+            "sha256sums": "SHA256SUMS.txt",
+            "directory_tree": "directory_tree.txt",
+            "review_digest": str(work_dir / "review_digest.md"),
+        },
         "sources": [r["rel_path"] for r in records],
         "uncertainty": [{"code": ex["error_code"], "path": ex["path"], "detail": ex["reason"]} for ex in exceptions if ex["severity"] in ("warning", "error", "critical")],
         "change_records": [],
     }
     write_json_atomic(output_dir / "result.json", ckpt2)
-    append_jsonl(op_log, {"event": "checkpoint_2_stage1_complete", "files": len(records), "documents": len(identity["documents"]), "review_queue": len(review_queue)})
+    append_jsonl(op_log, {"event": "checkpoint_2_stage1_complete", "files": len(records), "early_materialized": ckpt2["summary"]["early_materialized_count"], "documents": len(identity["documents"])})
 
     return {
         "case_id": workorder["case_id"],
         "files_discovered": len(records),
+        "early_materialized": ckpt2["summary"]["early_materialized_count"],
         "logical_documents": len(identity["documents"]),
+        "requested_operations": len(workorder.get("requested_operations") or []),
         "searches_executed": len(search_results),
-        "unresolved_review_items": len(review_queue),
         "exceptions_detected": len(exceptions),
-        "next_action": f"Inspect {work_dir / 'review_digest.md'} and write {work_dir / 'reviewed_decisions.json'}, then run finalize_and_verify.py",
+        "next_action": f"Inspect {work_dir / 'review_digest.md'}, write {work_dir / 'reviewed_decisions.json'} if needed, then run finalize_and_verify.py",
     }
 
 
@@ -613,7 +677,7 @@ def run_adhoc_query(work_dir: pathlib.Path, query: str, top_k: int = 5) -> Dict[
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Research Library Steward v2.0 — Stage 2 read-only audit & identity engine")
+    ap = argparse.ArgumentParser(description="Research Library Steward v3.0 — Command 1 read-only audit, identity & early checkpoint")
     ap.add_argument("--input", help="Input directory containing case.json, task.md, and library files")
     ap.add_argument("--work", required=True, help="Working directory (e.g. /app/work)")
     ap.add_argument("--output", help="Output directory (e.g. /app/output)")

@@ -179,7 +179,7 @@ def extract_companion_metadata(
 
         def index_row(locator: str, method: str, clean: Dict[str, Any]) -> None:
             keys: List[str] = []
-            for fk in ("rel_path", "path", "filename", "file", "file_name", "doc_id", "id", "alias", "aliases", "old_name", "old_path", "canonical_file"):
+            for fk in ("rel_path", "file_path", "filepath", "source_rel_path", "source_path", "relative_path", "document_path", "path", "filename", "file", "file_name", "doc_id", "id", "alias", "aliases", "old_name", "old_path", "canonical_file"):
                 val = clean.get(fk)
                 vals = val if isinstance(val, list) else ([val] if val is not None and str(val).strip() else [])
                 for v in vals:
@@ -283,6 +283,14 @@ def extract_provenance_metadata(
     fields: Dict[str, Dict[str, Any]] = {}
     conflicts: List[Dict[str, Any]] = []
 
+    # Enforce disclosure restriction: NEVER leak raw identifying text from restricted files into metadata catalogs!
+    if not rec.get("authorized_for_disclosure", True):
+        for fn in ("title", "authors", "year", "document_date", "embedded_file_date", "doi", "project_id", "internal_version", "retention_policy", "instrument_or_source"):
+            fields[fn] = missing_obj("Redacted: authorized_for_disclosure=false.")
+        fields["access_scope"] = field_obj("restricted_no_disclosure", rel_path, "policy:authorized_for_disclosure", "disclosure_policy", "high")
+        fields["doc_type"] = field_obj("documents_and_notes", rel_path, "policy:authorized_for_disclosure", "disclosure_policy", "high")
+        return {"fields": fields, "conflicts": [], "companion_matches": []}
+
     # 1. Title
     title_val = None
     if emb.get("title") and len(str(emb["title"]).strip()) >= 3:
@@ -372,36 +380,57 @@ def extract_provenance_metadata(
     )
 
     # 6. Deterministic Ordered Companion Cross-Check (exact rel_path > unique basename > doi > title)
-    ordered_lookup: List[str] = [f"path:{rel_path.lower()}", f"bn:{filename.lower()}"]
+    # Keep version-specific fields isolated to exact file/DOI matches (NEVER bleed project_id/version from v2 onto v1 via loose shared title!)
+    exact_lookups: List[str] = [f"path:{rel_path.lower()}", f"bn:{filename.lower()}"]
     if fields["doi"]["value"]:
-        ordered_lookup.append(f"doi:{str(fields['doi']['value']).lower()}")
+        exact_lookups.append(f"doi:{str(fields['doi']['value']).lower()}")
+    loose_lookups: List[str] = []
     if fields["title"]["value"] and len(str(fields["title"]["value"]).strip()) >= 12:
-        ordered_lookup.append(f"title:{str(fields['title']['value']).lower()}")
+        loose_lookups.append(f"title:{str(fields['title']['value']).lower()}")
 
-    companion_hits: List[Dict[str, Any]] = []
+    companion_hits: List[Tuple[Dict[str, Any], bool]] = []
     seen_hits: Set[Tuple[str, str]] = set()
-    for lk in ordered_lookup:
+    for lk in exact_lookups:
         for hit in sorted(companion_index.get(lk, []), key=lambda h: (h["source_file"], h["source_locator"])):
             sig = (hit["source_file"], hit["source_locator"])
             if sig not in seen_hits and hit["source_file"] != rel_path:
                 seen_hits.add(sig)
-                companion_hits.append(hit)
+                companion_hits.append((hit, True))
+    for lk in loose_lookups:
+        for hit in sorted(companion_index.get(lk, []), key=lambda h: (h["source_file"], h["source_locator"])):
+            sig = (hit["source_file"], hit["source_locator"])
+            if sig not in seen_hits and hit["source_file"] != rel_path:
+                seen_hits.add(sig)
+                companion_hits.append((hit, False))
 
-    field_aliases = {
-        "title": ("title", "doc_title", "标题"),
-        "authors": ("authors", "author", "creator", "作者"),
-        "year": ("year", "pub_year", "年份"),
-        "doi": ("doi",),
-        "project_id": ("project_id", "project", "grant", "项目号"),
-        "internal_version": ("version", "version_label", "rev", "版本"),
-        "access_scope": ("access", "access_scope", "permission", "visibility", "权限"),
-        "retention_policy": ("retention", "retention_policy", "preservation", "保存期限"),
-        "instrument_or_source": ("instrument", "source", "origin", "provenance", "仪器", "来源"),
+    field_aliases: Dict[str, List[str]] = {
+        "title": ["title", "doc_title", "标题"],
+        "authors": ["authors", "author", "creator", "作者"],
+        "year": ["year", "pub_year", "年份"],
+        "doi": ["doi"],
+        "project_id": ["project_id", "project", "grant", "项目号"],
+        "internal_version": ["version", "version_label", "rev", "版本"],
+        "access_scope": ["access", "access_scope", "permission", "visibility", "权限"],
+        "retention_policy": ["retention", "retention_policy", "preservation", "保存期限"],
+        "instrument_or_source": ["instrument", "source", "origin", "provenance", "仪器", "来源"],
     }
+    # Merge any extra column aliases declared in templates/metadata_mapping.json!
+    if isinstance(mapping_spec, dict) and isinstance(mapping_spec.get("fields"), dict):
+        for fname, fspec in mapping_spec["fields"].items():
+            if isinstance(fspec, dict) and isinstance(fspec.get("companion_columns"), list):
+                existing_cols = field_aliases.setdefault(fname, [])
+                for col in fspec["companion_columns"]:
+                    cs = str(col).strip().lower()
+                    if cs and cs not in existing_cols:
+                        existing_cols.append(cs)
+
+    _VERSION_SPECIFIC_FIELDS = {"project_id", "internal_version", "year", "document_date", "access_scope", "retention_policy", "instrument_or_source"}
     for target_field, cand_keys in field_aliases.items():
         if target_field not in fields:
             fields[target_field] = missing_obj(f"Not present in file content for '{target_field}'.")
-        for hit in companion_hits:
+        for hit, is_exact_match in companion_hits:
+            if not is_exact_match and target_field in _VERSION_SPECIFIC_FIELDS:
+                continue
             hf = hit["fields"]
             for ck in cand_keys:
                 val = hf.get(ck)
@@ -429,7 +458,7 @@ def extract_provenance_metadata(
     return {
         "fields": fields,
         "conflicts": conflicts,
-        "companion_matches": [{"source_file": h["source_file"], "source_locator": h["source_locator"]} for h in companion_hits],
+        "companion_matches": [{"source_file": h["source_file"], "source_locator": h["source_locator"], "exact_match": ex} for h, ex in companion_hits],
     }
 
 
@@ -805,10 +834,21 @@ def build_library_identity(
     texts = {fid: (extractions.get(fid) or {}).get("text", "") for fid in by_id}
     directives, ambiguities = extract_admin_directives(records, extractions, metadata_map)
 
-    # Merge explicit Stage-2/3 verified version/alias decisions as highest-authority P0 directives!
+    # Merge explicit Stage-2 verified version/alias/split decisions as highest-authority P0 directives!
+    by_rel_id = {r["rel_path"]: r["file_id"] for r in records}
+
+    def _ref_to_fid(val: Any) -> Optional[str]:
+        if not val:
+            return None
+        s = str(val).strip()
+        if s in by_id:
+            return s
+        return by_rel_id.get(s)
+
     decision_overrides_supersedes: List[Tuple[str, str, str]] = []
     decision_replaces_pair: Set[frozenset] = set()
     decision_retract_edges: Set[Tuple[str, str]] = set()
+    decision_separate_pairs: Set[frozenset] = set()
     decision_obsolete: Set[str] = set()
     decision_canonical: Set[str] = set()
     decision_aliases: List[Tuple[str, str, str]] = []
@@ -817,26 +857,38 @@ def build_library_identity(
     for dec in verified_decisions or []:
         if not isinstance(dec, dict):
             continue
-        rel = dec.get("relation") or dec.get("decision")
-        newer = dec.get("newer_file_id") or dec.get("canonical_file_id")
-        older = dec.get("older_file_id") or dec.get("alias_file_id")
+        rel = dec.get("relation") or dec.get("decision") or dec.get("action")
+        newer = _ref_to_fid(dec.get("newer_file_id") or dec.get("canonical_file_id") or dec.get("newer_file") or dec.get("canonical_file"))
+        older = _ref_to_fid(dec.get("older_file_id") or dec.get("alias_file_id") or dec.get("older_file") or dec.get("alias_file"))
         reason = str(dec.get("reason") or dec.get("evidence_source") or "verified_decision")
-        if rel in ("administratively_supersedes", "supersedes", "content_revision_of") and newer in by_id and older in by_id and newer != older:
+        if rel in ("separate_documents", "split_documents", "do_not_merge"):
+            raw_list = dec.get("file_ids") or dec.get("files") or ([newer, older] if (newer and older) else [])
+            fids = [x for x in (_ref_to_fid(v) for v in raw_list) if x]
+            if len(fids) >= 2:
+                for idx_a in range(len(fids)):
+                    for idx_b in range(idx_a + 1, len(fids)):
+                        decision_separate_pairs.add(frozenset((fids[idx_a], fids[idx_b])))
+                decision_outcomes.append({"decision": dec, "status": "applied"})
+            else:
+                decision_outcomes.append({"decision": dec, "status": "rejected", "reason": "separate_documents_requires_at_least_2_valid_files"})
+        elif rel in ("administratively_supersedes", "supersedes", "content_revision_of") and newer and older and newer != older:
             decision_overrides_supersedes.append((newer, older, f"{rel}:{reason}"))
             decision_replaces_pair.add(frozenset((newer, older)))
             decision_outcomes.append({"decision": dec, "status": "applied"})
-        elif rel in ("remove_edge", "retract_edge") and newer in by_id and older in by_id:
+        elif rel in ("remove_edge", "retract_edge") and newer and older:
             decision_retract_edges.add((newer, older))
             decision_outcomes.append({"decision": dec, "status": "applied"})
-        elif rel == "mark_obsolete" and (older in by_id or newer in by_id):
-            tgt = older if older in by_id else newer
-            decision_obsolete.add(tgt)
-            decision_outcomes.append({"decision": dec, "status": "applied"})
-        elif rel == "mark_canonical" and (newer in by_id or older in by_id):
-            tgt = newer if newer in by_id else older
-            decision_canonical.add(tgt)
-            decision_outcomes.append({"decision": dec, "status": "applied"})
-        elif rel == "alias_of" and newer in by_id and older in by_id and newer != older:
+        elif rel == "mark_obsolete" and (older or newer):
+            tgt = older or newer
+            if tgt:
+                decision_obsolete.add(tgt)
+                decision_outcomes.append({"decision": dec, "status": "applied"})
+        elif rel == "mark_canonical" and (newer or older):
+            tgt = newer or older
+            if tgt:
+                decision_canonical.add(tgt)
+                decision_outcomes.append({"decision": dec, "status": "applied"})
+        elif rel == "alias_of" and newer and older and newer != older:
             decision_aliases.append((newer, older, reason))
             decision_outcomes.append({"decision": dec, "status": "applied"})
         else:
@@ -1064,10 +1116,14 @@ def build_library_identity(
         and r["sniff"]["detected_kind"] not in ("zip", "tar", "gzip", "csv", "tsv", "xlsx")
         and metadata_map[r["file_id"]]["fields"]["doc_type"]["value"] not in ("admin_notes_and_manifests", "metadata_and_tables", "datasets_and_tables")
     ]
+    def _pair_separated(a: str, b: str) -> bool:
+        return frozenset((a, b)) in decision_separate_pairs
+
+    similarity_candidates: List[Dict[str, Any]] = []
     for i in range(len(eligible)):
         for j in range(i + 1, len(eligible)):
             fa, fb = eligible[i], eligible[j]
-            if find(fa) == find(fb):
+            if find(fa) == find(fb) or _pair_separated(fa, fb):
                 continue
             ma, mb = metadata_map[fa]["fields"], metadata_map[fb]["fields"]
             doi_a = str(ma["doi"]["value"] or "").strip().lower()
@@ -1077,16 +1133,29 @@ def build_library_identity(
                     union(fa, fb)
                 continue
             ta, tb = normalize_label(str(ma["title"]["value"] or "")), normalize_label(str(mb["title"]["value"] or ""))
-            if len(ta) >= 12 and ta == tb:
-                union(fa, fb)
-                continue
             sim = jaccard_similarity(token_map.get(fa, []), token_map.get(fb, []))
-            if sim >= 0.45:
+            sa, sb = _normalize_stem(by_id[fa]["filename"]), _normalize_stem(by_id[fb]["filename"])
+            # Strong auto-union ONLY on identical non-generic title (with shared wording or same stem),
+            # identical normalized stem + substantial overlap, or near-identical long text!
+            # Moderate similarity (e.g. 9 independent reports sharing a lab template) stays separate as a review candidate!
+            if len(ta) >= 12 and ta == tb and (sim >= 0.35 or (len(sa) >= 4 and sa == sb)):
                 union(fa, fb)
                 continue
-            sa, sb = _normalize_stem(by_id[fa]["filename"]), _normalize_stem(by_id[fb]["filename"])
-            if len(sa) >= 4 and sa == sb and ((not token_map.get(fa) and not token_map.get(fb)) or sim >= 0.20):
+            if len(sa) >= 4 and sa == sb and ((not token_map.get(fa) and not token_map.get(fb)) or sim >= 0.40):
                 union(fa, fb)
+                continue
+            if sim >= 0.85 and len(token_map.get(fa, [])) >= 25 and len(token_map.get(fb, [])) >= 25:
+                union(fa, fb)
+                continue
+            if sim >= 0.42:
+                similarity_candidates.append({
+                    "file_id_a": fa,
+                    "file_id_b": fb,
+                    "path_a": by_id[fa]["rel_path"],
+                    "path_b": by_id[fb]["rel_path"],
+                    "jaccard_similarity": round(sim, 3),
+                    "note": "Shared template/wording candidate; kept as independent documents unless explicitly linked.",
+                })
 
     doc_clusters: Dict[str, List[str]] = defaultdict(list)
     for r in records:
@@ -1356,6 +1425,7 @@ def build_library_identity(
         "exact_duplicate_groups": exact_duplicate_groups,
         "alternate_representation_groups": alternate_representation_groups,
         "admin_directives": effective_directives,
+        "similarity_candidates": similarity_candidates,
         "decision_outcomes": decision_outcomes,
         "ambiguities": ambiguities,
         "warnings": warnings,

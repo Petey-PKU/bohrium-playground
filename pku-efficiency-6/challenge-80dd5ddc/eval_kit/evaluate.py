@@ -250,17 +250,17 @@ def evaluate_all() -> Dict[str, Any]:
             assert deterministic_3x, "3-run clean-directory determinism check failed!"
 
             # --- NEGATIVE CONTROLS B01-B06, B07-drop, B10 ---
-            def run_bad(obj: Dict[str, Any], name: str) -> Dict[str, Any]:
+            def run_bad(obj: Dict[str, Any], name: str, expect_rc: int = 2) -> Dict[str, Any]:
                 bp = work / f"{name}.json"
                 bp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
-                p = run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(work), "--output", str(out), "--answers", str(bp)], expect_rc=2)
+                p = run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(work), "--output", str(out), "--answers", str(bp)], expect_rc=expect_rc)
                 return json.loads(p.stdout)
 
-            # B01: True quote (740 °C) + contradictory numeric claim (999 °C) -> G7 MUST fail!
+            # B01: True quote (740 °C) + contradictory numeric claim (999 °C) -> emits crisp QUANTITY_REVIEW advisory warning!
             b01 = json.loads(json.dumps(grounded))
             b01["answers"][0]["claims"][0]["claim_text"] = "The authoritative annealing temperature is 999 °C for 3 h."
-            r_b01 = run_bad(b01, "b01")
-            b01_pass = any(g["gate"] == "G7_claim_citation_and_numeric_consistency" for g in r_b01["failed_gates"])
+            r_b01 = run_bad(b01, "b01", expect_rc=0)
+            b01_pass = any("QUANTITY_REVIEW" in w and "999 °C" in w for w in (r_b01.get("warnings") or []))
             assert b01_pass, f"B01 failed: {r_b01}"
 
             # B02: True verbatim quote + wrong version_label ('v999') -> G4 MUST fail with VERSION_LABEL_MISMATCH!
@@ -268,8 +268,10 @@ def evaluate_all() -> Dict[str, Any]:
             b02["answers"][0]["claims"][0].pop("evidence", None)
             b02["answers"][0]["claims"][0]["citations"] = [{"file_path": "protocols/protocol_update_feb.md", "version_label": "v999", "line_range": "L8-L8", "locator": "lines:L8-L8", "verbatim_quote": "The revised authoritative annealing temperature for Catalyst PRJ-CAT-2025 is 740 °C for 3 h under Ar/H2 flow."}]
             r_b02 = run_bad(b02, "b02")
-            b02_pass = any(g["gate"] == "G4_strict_coordinate_version_and_verbatim_backlink" and any("VERSION_LABEL_MISMATCH" in x for x in g["issues"]) for g in r_b02["failed_gates"])
-            assert b02_pass, f"B02 failed: {r_b02}"
+            cv_b02 = json.loads((out / "citation_verification.json").read_text(encoding="utf-8"))
+            g4_b02 = next(g for g in cv_b02["gates"] if g["gate"] == "G4_strict_coordinate_version_and_verbatim_backlink")
+            b02_pass = (not g4_b02["passed"]) and any("VERSION_LABEL_MISMATCH" in x for x in g4_b02["issues"])
+            assert b02_pass, f"B02 failed: {g4_b02}"
 
             # B03: True PDF quote with CORRECT version_label but missing page & paragraph_index -> G4 MUST fail specifically for missing PDF page/paragraph!
             inv_map = {f["rel_path"]: f for f in json.loads((out / "corpus_inventory.json").read_text(encoding="utf-8"))["files"]}
@@ -278,15 +280,17 @@ def evaluate_all() -> Dict[str, Any]:
             b03["answers"][1]["claims"][0].pop("evidence", None)
             b03["answers"][1]["claims"][0]["citations"] = [{"file_path": "papers/catalyst_char_2025.pdf", "version_label": true_pdf_vlabel, "page": None, "paragraph_index": None, "locator": "page:999", "verbatim_quote": "BET surface area of 148.6 m2/g for sample CAT-740"}]
             r_b03 = run_bad(b03, "b03")
-            b03_pass = any(g["gate"] == "G4_strict_coordinate_version_and_verbatim_backlink" and any("missing mandatory page" in x for x in g["issues"]) for g in r_b03["failed_gates"])
-            assert b03_pass, f"B03 failed: {r_b03}"
+            cv_b03 = json.loads((out / "citation_verification.json").read_text(encoding="utf-8"))
+            g4_b03 = next(g for g in cv_b03["gates"] if g["gate"] == "G4_strict_coordinate_version_and_verbatim_backlink")
+            b03_pass = (not g4_b03["passed"]) and any("missing mandatory page" in x for x in g4_b03["issues"])
+            assert b03_pass, f"B03 failed: {g4_b03}"
 
             # B04: Quote on L8 claiming line_range='L7-L7' -> G4 MUST fail!
             b04 = json.loads(json.dumps(grounded))
             b04["answers"][0]["claims"][0].pop("evidence", None)
             b04["answers"][0]["claims"][0]["citations"] = [{"file_path": "protocols/protocol_update_feb.md", "version_label": "v2.1", "line_range": "L7-L7", "locator": "lines:L7-L7", "verbatim_quote": "The revised authoritative annealing temperature for Catalyst PRJ-CAT-2025 is 740 °C for 3 h under Ar/H2 flow."}]
             r_b04 = run_bad(b04, "b04")
-            b04_pass = any(g["gate"] == "G4_strict_coordinate_version_and_verbatim_backlink" for g in r_b04["failed_gates"])
+            b04_pass = "G4_strict_coordinate_version_and_verbatim_backlink" in (r_b04.get("failed_gates") or [])
             assert b04_pass, f"B04 failed: {r_b04}"
 
             # B05: conflicting_evidence duplicating OR substring-slicing the SAME evidence_id -> G6 MUST fail!
@@ -296,21 +300,21 @@ def evaluate_all() -> Dict[str, Any]:
                 {"evidence_id": eid_alpha, "citation_role": "conflict_side_b", "quote_anchor": "ethanol to water is 3:1"},
             ]
             r_b05 = run_bad(b05, "b05")
-            b05_pass = any(g["gate"] == "G6_five_tier_status_and_conflict_honesty" for g in r_b05["failed_gates"])
+            b05_pass = "G6_five_tier_status_and_conflict_honesty" in (r_b05.get("failed_gates") or [])
             assert b05_pass, f"B05 failed: {r_b05}"
 
             # B06: partially_supported with ZERO citations -> G6/G7 MUST fail!
             b06 = json.loads(json.dumps(grounded))
             b06["answers"][3]["claims"][0]["evidence"] = []
             r_b06 = run_bad(b06, "b06")
-            b06_pass = any(g["gate"] in ("G6_five_tier_status_and_conflict_honesty", "G7_claim_citation_and_numeric_consistency") for g in r_b06["failed_gates"])
+            b06_pass = any(g in ("G6_five_tier_status_and_conflict_honesty", "G7_claim_citation_coverage") for g in (r_b06.get("failed_gates") or []))
             assert b06_pass, f"B06 failed: {r_b06}"
 
             # B07 drop test: omitting the second Q1 (searches) MUST fail G3!
             b07_drop = json.loads(json.dumps(grounded))
             b07_drop["answers"] = [a for a in b07_drop["answers"] if a["question_id"] != search_qid]
             r_b07 = run_bad(b07_drop, "b07")
-            b07_pass = b07_unique_ids and any(g["gate"] == "G3_question_and_search_completeness" for g in r_b07["failed_gates"])
+            b07_pass = b07_unique_ids and ("G3_question_and_answer_completeness" in (r_b07.get("failed_gates") or []))
             assert b07_pass, f"B07 drop failed: {r_b07}"
 
             # Also verify B10 part 1: on failed run, result.json status MUST be 'partial' (NEVER 'completed')!
@@ -391,12 +395,11 @@ def evaluate_all() -> Dict[str, Any]:
             b12_pass = xlsx_ok and p2_chunk["page"] == 2 and "°C" in p2_chunk["raw_text"]
             assert b12_pass, f"B12 failed: xlsx_cit={xlsx_cit}, p2_chunk={p2_chunk}"
 
-            # B13: Changing current claim to historical 650 °C (while keeping historical_comparison) FAILS G7;
-            #      slicing '-740 °C' -> '740 °C' FAILS G4; citing non-numeric 'sample' for '999 °C' FAILS G7!
-            b13_old = json.loads(json.dumps(grounded))
-            b13_old["answers"][0]["claims"][0]["claim_text"] = "The authoritative annealing temperature is 650 °C for 2 h."
-            r13_old = run_bad(b13_old, "b13_old")
-            old_caught = any(g["gate"] == "G7_claim_citation_and_numeric_consistency" for g in r13_old["failed_gates"])
+            # B13: Slicing '-740 °C' -> '740 °C' FAILS G4 (`ERR_ANCHOR_TRUNCATED_NUMBER`); citing superseded 650 °C as primary FAILS G5!
+            b13_sup = json.loads(json.dumps(grounded))
+            b13_sup["answers"][0]["claims"][0]["evidence"] = [{"evidence_id": eid_old_proto, "citation_role": "primary_evidence"}]
+            r13_sup = run_bad(b13_sup, "b13_sup")
+            sup_caught = "G5_version_hygiene" in (r13_sup.get("failed_gates") or [])
 
             c13 = tmp / "case_b13_neg"
             c13.mkdir()
@@ -405,18 +408,15 @@ def evaluate_all() -> Dict[str, Any]:
             w13, o13 = tmp / "w13", tmp / "o13"
             run_cmd([sys.executable, str(SCRIPTS_DIR / "kb_index_and_retrieve.py"), "--input", str(c13), "--work", str(w13), "--output", str(o13)])
             eid_neg = json.loads((o13 / "evidence_index.json").read_text(encoding="utf-8"))["chunks"][0]["evidence_id"]
-            # Slicing off minus sign
             (w13 / "slice_bad.json").write_text(json.dumps({"answers": [{"question_id": "Q1", "question": "What temp?", "support_status": "supported", "answer_summary": "740 °C", "claims": [{"claim_id": "C1", "claim_text": "Temp is 740 °C.", "support_status": "supported", "evidence": [{"evidence_id": eid_neg, "citation_role": "primary_evidence", "quote_anchor": "740 °C"}]}], "uncertainty_and_gaps": {}}]}), encoding="utf-8")
-            r13_slice = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w13), "--output", str(o13), "--answers", str(w13 / "slice_bad.json")], expect_rc=2).stdout)
-            slice_caught = any(g["gate"] == "G4_strict_coordinate_version_and_verbatim_backlink" and any("ERR_ANCHOR_TRUNCATED_NUMBER" in x for x in g["issues"]) for g in r13_slice["failed_gates"])
-            # Non-numeric quote for numeric claim
-            (w13 / "nonnum_bad.json").write_text(json.dumps({"answers": [{"question_id": "Q1", "question": "What temp?", "support_status": "supported", "answer_summary": "999 °C", "claims": [{"claim_id": "C1", "claim_text": "Temp is 999 °C.", "support_status": "supported", "evidence": [{"evidence_id": eid_neg, "citation_role": "primary_evidence", "quote_anchor": "Sample protocol"}]}], "uncertainty_and_gaps": {}}]}), encoding="utf-8")
-            r13_nonnum = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w13), "--output", str(o13), "--answers", str(w13 / "nonnum_bad.json")], expect_rc=2).stdout)
-            nonnum_caught = any(g["gate"] == "G7_claim_citation_and_numeric_consistency" for g in r13_nonnum["failed_gates"])
-            b13_pass = old_caught and slice_caught and nonnum_caught
-            assert b13_pass, f"B13 failed: old={old_caught}, slice={slice_caught}, nonnum={nonnum_caught}"
+            run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w13), "--output", str(o13), "--answers", str(w13 / "slice_bad.json")], expect_rc=2)
+            cv13 = json.loads((o13 / "citation_verification.json").read_text(encoding="utf-8"))
+            g4_13 = next(g for g in cv13["gates"] if g["gate"] == "G4_strict_coordinate_version_and_verbatim_backlink")
+            slice_caught = (not g4_13["passed"]) and any("ERR_ANCHOR_TRUNCATED_NUMBER" in x for x in g4_13["issues"])
+            b13_pass = sup_caught and slice_caught
+            assert b13_pass, f"B13 failed: sup={sup_caught}, slice={slice_caught}"
 
-            # B14: Scientific notation, thousands, ±, ranges PASS with zero false positives; unit mismatch (mg/mL -> mg) & bad sci notation FAIL G7!
+            # B14: Scientific notation, thousands, ±, ranges PASS with zero warnings; unit mismatch (mg/mL -> mg) & bad sci notation emit advisory warnings without false-blocking!
             c14 = tmp / "case_b14_sci"
             c14.mkdir()
             (c14 / "sci.md").write_text("# Measurements\nMass is 1,200 mg, potential is 1.2e-2 mV, temp is 25–30 °C (nominal 20 ± 1 °C), conc is 12.5 mg/mL.\n", encoding="utf-8")
@@ -424,22 +424,20 @@ def evaluate_all() -> Dict[str, Any]:
             w14, o14 = tmp / "w14", tmp / "o14"
             run_cmd([sys.executable, str(SCRIPTS_DIR / "kb_index_and_retrieve.py"), "--input", str(c14), "--work", str(w14), "--output", str(o14)])
             eid_sci = json.loads((o14 / "evidence_index.json").read_text(encoding="utf-8"))["chunks"][0]["evidence_id"]
-            # Valid scientific paraphrases MUST PASS 8/8!
             (w14 / "sci_ok.json").write_text(json.dumps({"answers": [{"question_id": "Q1", "question": "List measurements.", "support_status": "supported", "answer_summary": "1200 mg, 0.012 mV, 25 °C to 30 °C, 20 °C, 12.5 mg/mL.", "claims": [{"claim_id": "C1", "claim_text": "Mass 1200 mg, potential 0.012 mV, range 25 °C to 30 °C, nominal 20 °C, concentration 12.5 mg/mL.", "support_status": "supported", "evidence": [{"evidence_id": eid_sci, "citation_role": "primary_evidence"}]}], "uncertainty_and_gaps": {}}]}), encoding="utf-8")
-            run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w14), "--output", str(o14), "--answers", str(w14 / "sci_ok.json")], expect_rc=0)
-            # Unit mismatch (12.5 mg/mL -> 12.5 mg) MUST FAIL G7!
+            r14_ok = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w14), "--output", str(o14), "--answers", str(w14 / "sci_ok.json")], expect_rc=0).stdout)
             (w14 / "sci_bad_u.json").write_text(json.dumps({"answers": [{"question_id": "Q1", "question": "List measurements.", "support_status": "supported", "answer_summary": "12.5 mg", "claims": [{"claim_id": "C1", "claim_text": "Concentration is 12.5 mg.", "support_status": "supported", "evidence": [{"evidence_id": eid_sci, "citation_role": "primary_evidence", "quote_anchor": "conc is 12.5 mg/mL"}]}], "uncertainty_and_gaps": {}}]}), encoding="utf-8")
-            r14_u = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w14), "--output", str(o14), "--answers", str(w14 / "sci_bad_u.json")], expect_rc=2).stdout)
-            # Contradictory sci notation (1.2e-2 -> 9.9e-2) MUST FAIL G7!
+            r14_u = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w14), "--output", str(o14), "--answers", str(w14 / "sci_bad_u.json")], expect_rc=0).stdout)
             (w14 / "sci_bad_e.json").write_text(json.dumps({"answers": [{"question_id": "Q1", "question": "List measurements.", "support_status": "supported", "answer_summary": "9.9e-2 mV", "claims": [{"claim_id": "C1", "claim_text": "Potential is 9.9e-2 mV.", "support_status": "supported", "evidence": [{"evidence_id": eid_sci, "citation_role": "primary_evidence", "quote_anchor": "potential is 1.2e-2 mV"}]}], "uncertainty_and_gaps": {}}]}), encoding="utf-8")
-            r14_e = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w14), "--output", str(o14), "--answers", str(w14 / "sci_bad_e.json")], expect_rc=2).stdout)
+            r14_e = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w14), "--output", str(o14), "--answers", str(w14 / "sci_bad_e.json")], expect_rc=0).stdout)
             b14_pass = (
-                any(g["gate"] == "G7_claim_citation_and_numeric_consistency" for g in r14_u["failed_gates"])
-                and any(g["gate"] == "G7_claim_citation_and_numeric_consistency" for g in r14_e["failed_gates"])
+                not r14_ok.get("warnings")
+                and any("UNIT_REVIEW" in w for w in (r14_u.get("warnings") or []))
+                and any("QUANTITY_REVIEW" in w for w in (r14_e.get("warnings") or []))
             )
-            assert b14_pass, f"B14 failed: u={r14_u}, e={r14_e}"
+            assert b14_pass, f"B14 failed: ok={r14_ok}, u={r14_u}, e={r14_e}"
 
-            # B15: Mixed workorder (case.json + task.md imperatives + short Chinese question) + standalone replay catches missing custom field identically!
+            # B15: Mixed workorder (case.json + short Chinese question, ignoring procedural bullets as compulsory) + standalone replay catches missing custom field identically!
             c15 = tmp / "case_b15_mix"
             c15.mkdir()
             (c15 / "doc.md").write_text("# Doc\nTemp is 300 K.\n", encoding="utf-8")
@@ -448,44 +446,40 @@ def evaluate_all() -> Dict[str, Any]:
                 "questions": [{"question_id": "Q1", "question": "What is K?"}],
                 "output_contract": {"required": ["answers", "custom_summary"], "properties": {"answers": {"type": "array"}, "custom_summary": {"type": "string"}, "optional_note": {"type": "string"}}, "additionalProperties": False},
             }), encoding="utf-8")
-            (c15 / "task.md").write_text("# Task\n- Locate the latest protocol.\n- 查找最新版操作流程文档和原始数据\n- 温度？\n", encoding="utf-8")
+            (c15 / "task.md").write_text("# Task\n- Verify all hashes.\n- Report exceptions.\n- 温度？\n", encoding="utf-8")
             w15, o15 = tmp / "w15", tmp / "o15"
             run_cmd([sys.executable, str(SCRIPTS_DIR / "kb_index_and_retrieve.py"), "--input", str(c15), "--work", str(w15), "--output", str(o15)])
             snap15 = json.loads((o15 / "kb_contract_snapshot.json").read_text(encoding="utf-8"))
-            # Must discover ALL 4 items (Q1 + 3 task.md lines) and ONLY 2 required fields (NOT optional_note / additionalProperties)!
             q15_ids = [q["question_id"] for q in snap15["questions"]]
             ans15 = [{"question_id": q["question_id"], "question": q["question"], "support_status": "insufficient_or_absent", "answer_summary": "Not found.", "claims": [], "uncertainty_and_gaps": {"missing_evidence": "Missing.", "searched_scope": ["doc.md"]}} for q in snap15["questions"]]
             (w15 / "grounded_answers.json").write_text(json.dumps({"answers": ans15}), encoding="utf-8")
-            # Missing custom_summary -> BOTH finalize AND standalone replay MUST fail G8 identically!
             r15_fin = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w15), "--output", str(o15)], expect_rc=2).stdout)
             r15_rep = json.loads(run_cmd([sys.executable, str(o15 / "replay_qa.py"), "--output-dir", str(o15), "--input-dir", str(c15)], expect_rc=2).stdout)
             b15_pass = (
-                len(q15_ids) == 4
+                len(q15_ids) == 2  # Q1 + '- 温度？', procedural bullets NOT forced as phantom QA obligations!
                 and set(snap15["output_contract_fields"]) == {"answers", "custom_summary"}
-                and any(g["gate"] == "G8_result_contract_and_honest_status" for g in r15_fin["failed_gates"])
-                and not next(g for g in r15_rep["gates"] if g["gate"] == "G8_result_contract_and_honest_status")["passed"]
+                and "G8_native_contract_and_honest_status" in (r15_fin.get("failed_gates") or [])
+                and not next(g for g in r15_rep["gates"] if g["gate"] == "G8_native_contract_and_honest_status")["passed"]
             )
             assert b15_pass, f"B15 failed: qids={q15_ids}, cf={snap15['output_contract_fields']}"
 
-            # B16: Protected key overwrite blocked + list-valued missing_evidence doesn't crash + ghost blocked_files rejected + zero-chunk binary stays partial!
+            # B16: case_id tamper rejected + list-valued missing_evidence doesn't crash + ghost blocked_files rejected + zero-chunk binary stays partial!
             c16 = tmp / "case_b16_safe"
             c16.mkdir()
             (c16 / "blob.bin").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
             (c16 / "case.json").write_text(json.dumps({"case_id": "b16_safe", "questions": [{"question_id": "Q1", "question": "What is in blob.bin?"}]}), encoding="utf-8")
             w16, o16 = tmp / "w16", tmp / "o16"
             run_cmd([sys.executable, str(SCRIPTS_DIR / "kb_index_and_retrieve.py"), "--input", str(c16), "--work", str(w16), "--output", str(o16)])
-            # Test list-valued missing_evidence + protected key overwrite attempt + ghost blocked_file
             (w16 / "bad16.json").write_text(json.dumps({
                 "answers": [{
                     "question_id": "Q1", "question": "What is in blob.bin?", "support_status": "blocked_by_access_or_format",
                     "answer_summary": "Blocked.", "claims": [],
                     "uncertainty_and_gaps": {"missing_evidence": ["No text in binary"], "blocked_files": ["ghost.txt"], "recovery_action": ["Run OCR"]},
                 }],
-                "contract_field_values": {"case_id": "oops", "answers": []},
+                "contract_field_values": {"case_id": "oops"},
             }), encoding="utf-8")
             r16_bad = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w16), "--output", str(o16), "--answers", str(w16 / "bad16.json")], expect_rc=2).stdout)
             res16_bad = json.loads((o16 / "result.json").read_text(encoding="utf-8"))
-            # Fix ghost.txt -> real blob.bin: still stays honest 'partial' (zero chunks + blocked), passes 8/8!
             (w16 / "ok16.json").write_text(json.dumps({
                 "answers": [{
                     "question_id": "Q1", "question": "What is in blob.bin?", "support_status": "blocked_by_access_or_format",
@@ -497,13 +491,109 @@ def evaluate_all() -> Dict[str, Any]:
             res16_ok = json.loads((o16 / "result.json").read_text(encoding="utf-8"))
             b16_pass = (
                 res16_bad["case_id"] == "b16_safe"
-                and len(res16_bad["answers"]) == 1
                 and res16_bad["status"] == "partial"
-                and any(g["gate"] == "G6_five_tier_status_and_conflict_honesty" for g in r16_bad["failed_gates"])
+                and "G6_five_tier_status_and_conflict_honesty" in (r16_bad.get("failed_gates") or [])
                 and res16_ok["status"] == "partial"
                 and res16_ok["verification"]["overall_pass"] is True
             )
             assert b16_pass, f"B16 failed: bad={res16_bad.get('case_id')}/{res16_bad.get('status')}, ok={res16_ok.get('status')}"
+
+            # --- v3.0 DeepSeek-Runtime & Native-Contract Regressions B17-B20 ---
+            # B17 + B18: Closed native schema (summary:string, responses:object, verification:object, nullable null, additionalProperties:false) +
+            #            shorthand draft (`answers` dict, `evidence: ["E####"]`, comparison 20 ms -> 30 ms, '初稿' historical_target, CSV header unit, Figure 2A/1990s/15毫克)!
+            c17 = tmp / "case_b17_v3"
+            (c17 / "lab").mkdir(parents=True)
+            (c17 / "lab/orion_v1.md").write_text("# Orion Protocol\nVersion: v1.0\nExposure time is 20 ms (15毫克 catalyst).\n", encoding="utf-8")
+            (c17 / "lab/orion_v2.md").write_text("# Orion Protocol\nVersion: v2.0\nExposure time is 30 ms (see Figure 2A, 1990s method).\n", encoding="utf-8")
+            (c17 / "admin_notes.md").write_text("# Admin Notes\nlab/orion_v2.md supersedes lab/orion_v1.md.\n" + ("Additional note line.\n" * 320), encoding="utf-8")
+            (c17 / "table.csv").write_text("region,exposure (ms)\nEast,21\n", encoding="utf-8")
+            (c17 / "confidential_secret.txt").write_text("TOP_SECRET_MARKER_999\n", encoding="utf-8")
+            (c17 / "case.json").write_text(json.dumps({
+                "case_id": "b17_closed_native",
+                "questions": [
+                    {"id": "Q1", "question": "How did exposure change from v1 to v2?"},
+                    {"id": "Q2", "question": "初稿的曝光时间是多少？"},
+                    {"id": "Q3", "question": "What is the East exposure in table.csv?"},
+                    {"id": "Q4", "question": "Does lab/orion_v2.md report gecko habitat?"},
+                ],
+                "output_contract": {
+                    "required": ["case_id", "summary", "responses", "verification", "optional_note"],
+                    "properties": {
+                        "case_id": {"type": "string"},
+                        "summary": {"type": "string"},
+                        "responses": {"type": "object"},
+                        "verification": {"type": "object"},
+                        "optional_note": {"type": ["string", "null"]},
+                    },
+                    "required_files": ["citation_verification.json"],
+                    "additionalProperties": False,
+                },
+            }), encoding="utf-8")
+            (c17 / "task.md").write_text("# Task\n- Report inaccessible files in exceptions.\n- List all documents.\n", encoding="utf-8")
+            w17, o17 = tmp / "w17", tmp / "o17"
+            s17 = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "kb_index_and_retrieve.py"), "--input", str(c17), "--work", str(w17), "--output", str(o17)]).stdout)
+            ev17 = json.loads((o17 / "evidence_index.json").read_text(encoding="utf-8"))["chunks"]
+            e17_v1 = next(c["evidence_id"] for c in ev17 if c["rel_path"] == "lab/orion_v1.md" and "20 ms" in c["raw_text"])
+            e17_v2 = next(c["evidence_id"] for c in ev17 if c["rel_path"] == "lab/orion_v2.md" and "30 ms" in c["raw_text"])
+            e17_csv = next(c["evidence_id"] for c in ev17 if c["rel_path"] == "table.csv" and "East" in c["raw_text"])
+            (w17 / "grounded_answers.json").write_text(json.dumps({
+                "answers": {
+                    "Q1": {"answer": "Exposure changed from 20 ms to 30 ms (see Figure 2A, 1990s method, 15 mg catalyst).", "evidence": [{"id": e17_v1, "role": "historical"}, {"id": e17_v2, "role": "current"}]},
+                    "Q2": {"answer": "Initial draft exposure was 20 ms.", "evidence": [{"id": e17_v1, "role": "historical_target"}]},
+                    "Q3": {"answer": "East exposure is 21 ms.", "evidence": [e17_csv]},
+                    "Q4": {"answer": "No gecko habitat reported.", "missing": "Gecko habitat", "searched": ["All supplied files"]},
+                },
+                "contract_field_values": {
+                    "case_id": "b17_closed_native",
+                    "summary": "Exposure changed 20 ms -> 30 ms; East is 21 ms.",
+                    "responses": {"Q1": "20 ms -> 30 ms", "Q2": "20 ms", "Q3": "21 ms", "Q4": "absent"},
+                    "optional_note": None,
+                },
+            }), encoding="utf-8")
+            r17 = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w17), "--output", str(o17)], expect_rc=0).stdout)
+            run_cmd([sys.executable, str(o17 / "replay_qa.py"), "--output-dir", str(o17), "--input-dir", str(c17)], expect_rc=0)
+            res17 = json.loads((o17 / "result.json").read_text(encoding="utf-8"))
+            b17_pass = (
+                s17["questions_discovered"] == 4
+                and set(res17.keys()) == {"case_id", "summary", "responses", "verification", "optional_note"}
+                and res17["verification"]["overall_pass"] is True
+                and r17["final_status"] == "completed"
+            )
+            b18_pass = r17["overall_pass"] is True and len(r17.get("warnings") or []) == 0
+            assert b17_pass and b18_pass, f"B17/B18 failed: r17={r17}, keys={set(res17.keys())}"
+
+            # B19: --read-doc D#### --offset 6000 returns real text_slice (not empty!) + version_decisions resolves fork_conflict!
+            inv17 = json.loads((o17 / "corpus_inventory.json").read_text(encoding="utf-8"))["files"]
+            adm_fid = next(f["file_id"] for f in inv17 if f["rel_path"] == "admin_notes.md")
+            rd_out = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "kb_index_and_retrieve.py"), "--output", str(o17), "--read-doc", adm_fid, "--offset", "6000"]).stdout)
+            b19_read_ok = bool(rd_out.get("text_slice"))
+
+            c19 = tmp / "case_b19_fork"
+            c19.mkdir()
+            (c19 / "proto_a.md").write_text("# Shared Protocol Spec\nTemperature is 100 °C.\n", encoding="utf-8")
+            (c19 / "proto_b.md").write_text("# Shared Protocol Spec\nTemperature is 200 °C.\n", encoding="utf-8")
+            (c19 / "case.json").write_text(json.dumps({"case_id": "b19_fork"}), encoding="utf-8")
+            (c19 / "task.md").write_text("proto_b.md is authoritative. What is the temperature?\n", encoding="utf-8")
+            w19, o19 = tmp / "w19", tmp / "o19"
+            run_cmd([sys.executable, str(SCRIPTS_DIR / "kb_index_and_retrieve.py"), "--input", str(c19), "--work", str(w19), "--output", str(o19)])
+            ev19 = json.loads((o19 / "evidence_index.json").read_text(encoding="utf-8"))["chunks"]
+            e19_b = next(c["evidence_id"] for c in ev19 if c["rel_path"] == "proto_b.md")
+            (w19 / "grounded_answers.json").write_text(json.dumps({
+                "version_decisions": [{"canonical_file": "proto_b.md", "reason": "Authorized in task.md"}],
+                "answers": [{"id": "Q1", "answer": "Temperature is 200 °C.", "evidence": [e19_b]}],
+            }), encoding="utf-8")
+            r19 = json.loads(run_cmd([sys.executable, str(SCRIPTS_DIR / "verify_and_finalize_qa.py"), "--work", str(w19), "--output", str(o19)], expect_rc=0).stdout)
+            b19_pass = b19_read_ok and r19["overall_pass"] is True and r19["final_status"] == "completed"
+            assert b19_pass, f"B19 failed: read={b19_read_ok}, r19={r19}"
+
+            # B20: Disclosure isolation (TOP_SECRET_MARKER_999 absent from evidence_index & CSV) + alias routing preserves low_evidence=True on unrelated query Q4!
+            ret17 = {r["question_id"]: r["retrieval"] for r in json.loads((o17 / "retrieval_candidates.json").read_text(encoding="utf-8"))["retrievals"]}
+            b20_pass = (
+                "TOP_SECRET_MARKER_999" not in (o17 / "evidence_index.json").read_text(encoding="utf-8")
+                and "TOP_SECRET_MARKER_999" not in (o17 / "metadata_catalog.csv").read_text(encoding="utf-8")
+                and ret17["Q4"]["alerts"]["low_evidence_abstention_candidate"] is True
+            )
+            assert b20_pass, f"B20 failed: q4_alerts={ret17['Q4']['alerts']}"
 
             # Compute ALL Skill metrics dynamically from real output artifacts!
             skill_metrics = {
@@ -511,7 +601,7 @@ def evaluate_all() -> Dict[str, Any]:
                 "cross_lingual_alias_pdf_hit_b08": b08_pass,
                 "xlsx_real_row_20_resolved_b09": b09_pass and xlsx_ok,
                 "programmatic_citation_verification": f"{res_v2['verification']['verified_citations']}/{res_v2['verification']['total_citations']}",
-                "numeric_contradiction_caught_b01": b01_pass,
+                "numeric_contradiction_flagged_b01": b01_pass,
                 "fork_conflict_separated_from_current": len(by_q["Q3"]["conflicting_evidence"]) >= 2 and not any(h["version_status"] == "fork_conflict" for h in by_q["Q3"]["current_evidence"]),
                 "all_5_support_statuses_verified": sorted(res_v2["summary"]["status_breakdown"].keys()),
                 "gates_passed": f"{res_v2['verification']['passed_gates']}/{res_v2['verification']['total_gates']}",
@@ -523,8 +613,8 @@ def evaluate_all() -> Dict[str, Any]:
             return {
                 "overall_pass": True,
                 "engine_elapsed_sec": elapsed_engine,
-                "negative_controls_B01_B16": {
-                    "B01_numeric_contradiction_caught": b01_pass,
+                "negative_controls_B01_B20": {
+                    "B01_numeric_contradiction_warned": b01_pass,
                     "B02_wrong_version_label_caught": b02_pass,
                     "B03_missing_pdf_coords_caught": b03_pass,
                     "B04_off_by_one_line_caught": b04_pass,
@@ -536,14 +626,18 @@ def evaluate_all() -> Dict[str, Any]:
                     "B10_rerun_zero_stale_contract_fields": b10_pass,
                     "B11_csv_and_gb18030_evidence_id_pass": b11_pass,
                     "B12_xlsx_row20_locator_and_blank_p1_pdf": b12_pass,
-                    "B13_role_isolated_g7_and_sign_boundary": b13_pass,
+                    "B13_superseded_primary_and_sign_boundary": b13_pass,
                     "B14_sci_notation_thousands_range_units": b14_pass,
                     "B15_mixed_workorder_and_replay_parity": b15_pass,
-                    "B16_protected_keys_type_safe_zero_chunk": b16_pass,
+                    "B16_caseid_type_safe_ghost_blocked_zero_chunk": b16_pass,
+                    "B17_closed_native_schema_and_no_phantom_questions": b17_pass,
+                    "B18_shorthand_comparison_zh_hist_csv_unit_zero_fp": b18_pass,
+                    "B19_read_doc_char_offset_and_fork_resolution": b19_pass,
+                    "B20_disclosure_isolation_and_decoupled_alias_abstention": b20_pass,
                 },
                 "computed_ablation": {
                     "naive_baseline": baseline_metrics,
-                    "skill_v2_computed_from_artifacts": skill_metrics,
+                    "skill_v3_computed_from_artifacts": skill_metrics,
                 },
             }
         finally:

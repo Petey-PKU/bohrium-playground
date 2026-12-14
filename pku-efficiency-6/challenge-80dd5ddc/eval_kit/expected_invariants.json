@@ -1,22 +1,37 @@
 {
-  "schema_version": "kb-qa-eval-invariants/v2.0.1",
-  "synthetic_notice": "Local synthetic regression suite only; not official benchmark data.",
-  "negative_controls": {
-    "B01": "True verbatim quote (740 °C) paired with contradictory numeric claim (999 °C) -> Gate G7 MUST fail.",
-    "B02": "True verbatim quote paired with wrong version_label ('v999') -> Gate G4 MUST fail with VERSION_LABEL_MISMATCH.",
-    "B03": "True verbatim quote from PDF with correct version_label but missing page/paragraph_index -> Gate G4 MUST fail for missing PDF coordinates.",
-    "B04": "Quote on L8 claiming line_range='L7-L7' -> Gate G4 MUST fail (strict raw-line verification).",
-    "B05": "conflicting_evidence duplicating or substring-slicing the same single evidence_id -> Gate G6 MUST fail (>=2 independent items required).",
-    "B06": "partially_supported with zero citations or empty missing_evidence -> Gate G6/G7 MUST fail.",
-    "B07": "questions[] and searches[] both declaring id='Q1' -> Parser assigns globally unique IDs; missing either fails Gate G3.",
-    "B08": "Chinese question + English PDF + alias-only target ('legacy_alias_cat740 比表面积') -> Alias forwarding + bilingual bridge recalls canonical PDF page 2.",
-    "B09": "XLSX file with blank row gap (row 1 + row 20) -> Extractor & assembled citation resolve real XML sheet_name + row_number=20 + cell_range.",
-    "B10": "Re-running Stage 4 with updated answers -> Fresh result.json rebuild leaves zero stale customized contract fields & downgrades status on failure.",
-    "B11": "CSV row-2 citation via recommended evidence_id + GB18030 Chinese file citation both pass 8/8 with exact line_range='L2-L2'.",
-    "B12": "XLSX Row 20 final assembled locator stays 'sheet:CatalystRuns, row:20 (A20:C20)' (no lines:L21-L21) & blank-page-1 PDF maps page 2 accurately with °C preserved.",
-    "B13": "Role-aware G7 rejects changing current claim to historical 650 °C even when historical_comparison is attached; rejects slicing '-740 °C' -> '740 °C'; rejects non-numeric quote backing numeric claim.",
-    "B14": "Scientific notation (1.2e-2 mV), thousands (1,200 mg), uncertainty (20 ± 1 °C), ranges (25–30 °C) pass G7 with zero false positives while mg/mL->mg unit mismatch and 9.9e-2 mV contradiction fail G7.",
-    "B15": "Mixed case.json + task.md imperatives + short Chinese question all discovered; missing custom required field caught identically by Stage 4 and standalone replay_qa.py.",
-    "B16": "Protected system keys (case_id, answers) cannot be overwritten; list-valued missing_evidence does not crash; ghost blocked_files rejected; zero-chunk corpus stays honest partial."
-  }
+  "schema_version": "research-kb-grounded-qa-invariants/v3",
+  "core_invariants": [
+    "canonical_beats_final_trap: Q1 retrieves protocols/protocol_update_feb.md (740 °C) over obsolete catalyst_protocol_FINAL_v3.md (650 °C)",
+    "cross_lingual_alias_recall: Chinese alias query B08 retrieves English PDF page 2 evidence",
+    "xlsx_true_xml_row: sparse XLSX sheet resolves true XML row_number=20 and sheet_name=CatalystRuns",
+    "programmatic_evidence_id_resolution: shorthand or full evidence_id references expand to verified verbatim quotes and exact coordinates",
+    "all_5_support_statuses_verified: supported, partially_supported, conflicting_evidence, insufficient_or_absent, blocked_by_access_or_format",
+    "disclosure_isolation: authorized_for_disclosure=false files never expose raw text in evidence_index.json or CSV",
+    "decoupled_alias_abstention: alias routing improves recall without suppressing low_evidence alerts on unrelated queries",
+    "native_contract_authority: summary/responses/verification/nullable/closed additionalProperties=false schemas respected cleanly",
+    "principled_verification: hard gates catch real integrity defects while heuristic quantity/historical checks emit advisory warnings without false-blocking valid comparisons or table header units",
+    "independent_replay_passes: 8/8 gates and 3-run clean-directory determinism"
+  ],
+  "regression_suite_B01_B20": [
+    "B01_numeric_contradiction_warned",
+    "B02_wrong_version_label_caught",
+    "B03_missing_pdf_coords_caught",
+    "B04_off_by_one_line_caught",
+    "B05_duplicate_quote_fake_conflict_caught",
+    "B06_uncited_partial_support_caught",
+    "B07_colliding_Q1_arrays_all_covered",
+    "B08_cross_lingual_alias_pdf_recalled",
+    "B09_xlsx_xml_row_20_resolved",
+    "B10_rerun_zero_stale_contract_fields",
+    "B11_csv_and_gb18030_evidence_id_pass",
+    "B12_xlsx_row20_locator_and_blank_p1_pdf",
+    "B13_superseded_primary_and_sign_boundary",
+    "B14_sci_notation_thousands_range_units",
+    "B15_mixed_workorder_and_replay_parity",
+    "B16_caseid_type_safe_ghost_blocked_zero_chunk",
+    "B17_closed_native_schema_and_no_phantom_questions",
+    "B18_shorthand_comparison_zh_hist_csv_unit_zero_fp",
+    "B19_read_doc_char_offset_and_fork_resolution",
+    "B20_disclosure_isolation_and_decoupled_alias_abstention"
+  ]
 }

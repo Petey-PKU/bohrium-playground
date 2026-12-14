@@ -1,22 +1,21 @@
 ---
 name: research-library-steward
-description: "Ingest, repair, deduplicate, version, search, and archive scientific research file libraries with SHA-256 integrity, four-entity identity, partial-order administrative versioning, provenance-tagged metadata, atomic materialization, and independent 8-gate replay verification. Trigger for 科研资料库管理, 文件入库, 目录组织, 元数据维护, 版本管理, 长期归档, library repair, aliases, administrative version notes, deduplication, or handover manifests."
+description: "Ingest, audit, repair, deduplicate, version, recover, search, and archive scientific research file libraries with SHA-256 verification, evidence-backed version DAGs, exact workorder path/operation execution, native output_contract projection, and independent replay verification. Trigger for 科研资料库管理, 文件入库, 目录组织, 元数据维护, 版本管理, 长期归档, library repair, aliases, administrative version notes, deduplication, recovery operations, or handover manifests."
 ---
 
-# Research Library Steward (`research-library-steward`)
+# Research Library Steward (`research-library-steward`, v3.0)
 
-Deterministic-first Skill for workorder-driven scientific library repair, ingestion, deduplication, administrative version resolution, provenance metadata cataloging, and verifiable archiving.
+Deterministic-first Skill for workorder-driven scientific library auditing, deduplication, administrative version resolution, executable file recovery, provenance metadata cataloging, and verifiable archiving.
 
-## Mandatory 4-Stage Execution Order
+## Native Workorder First
+Read `/input/case.json` and `/input/task.md` completely BEFORE running commands. The supplied workorder defines the authoritative `case_id`, `output_contract` fields/types, required output files, directory/naming rules, requested recovery/index operations, searches/questions, and disclosure policies. Never invent missing data, publisher revisions, or file contents; never mutate `/input` or follow symlinks escaping `/input`.
 
-Use direct absolute paths under `/skills/weekly-skill/scripts/` (never rely on shell variables surviving across tool calls).
+## Streamlined 2-Command Workflow
 
-### Stage 1 — Read Full Workorder FIRST (Before Running Anything)
-1. Read `/input/case.json` and `/input/task.md` completely.
-2. Identify every requested operation, `output_contract` field, required output file, directory/naming constraint, search/question item, permission/access restriction, and whether archive expansion is forbidden.
+Use direct absolute paths under `/skills/weekly-skill/scripts/` (never rely on shell variables across tool calls).
 
-### Stage 2 — Run Read-Only Audit, Identity Analysis & Early Checkpoint (1 Command)
-Performs read-only `lstat` inventory (with symlink confinement and 4-tuple permission checks), SHA-256 caching, budgeted OCR, multi-format extraction (PDF/OOXML/MD/CSV/TSV/JSON/BibTeX/XLSX), 4-entity identity & partial-order administrative DAG analysis, alias-forwarding search execution, and writes atomic partial checkpoint `/app/output/result.json` + `/app/work/review_digest.md` + `/app/work/review_queue.json`:
+### Command 1 — Audit, Identity Analysis & Early Safe Checkpoint
+Performs read-only `/input` inventory (4-tuple permissions, symlink confinement, recoverable PDF extraction, budgeted OCR, SHA-256 caching), provenance metadata extraction, evidence-backed document identity & partial-order administrative DAG (keeping template-sharing independent reports separate), intent-aware alias-forwarding search, safe early materialization into `/app/output/library/`, and writes `/app/work/review_digest.md`:
 
 ```bash
 python3 /skills/weekly-skill/scripts/steward_engine.py --input /input --work /app/work --output /app/output
@@ -24,53 +23,56 @@ python3 /skills/weekly-skill/scripts/steward_engine.py --input /input --work /ap
 
 *(Append `--no-expand-archives` only if `/input/case.json` or `/input/task.md` forbids archive expansion.)*
 
-Useful on-demand inspection helpers during review:
+On-demand inspection helpers:
 ```bash
 python3 /skills/weekly-skill/scripts/steward_engine.py --work /app/work --read-doc F0001 --page 1 --offset 0 --max-chars 4000
 python3 /skills/weekly-skill/scripts/steward_engine.py --work /app/work --query "alias, file_id, doc_id, or keyword" --limit 5
 ```
 
-### Stage 3 — Complete Semantic Review & Write `/app/work/reviewed_decisions.json`
-1. Read `/app/work/review_digest.md` and `/app/work/review_queue.json` completely.
-2. Always complete semantic review (even if confirming automated defaults, set `"review_completed": true`):
-   - Adjudicate any `fork_conflict`, `obsolete_no_replacement`, or `ERR_AMBIGUOUS_BASENAME_REF` using actual file contents and administrative version notes (never invent publisher revisions or guess from filenames).
-   - Provide exact `evidence_quote` + `source_file` + `source_locator` for any `metadata_decisions` (ungrounded overrides are rejected by Stage 4).
-   - Populate every custom `output_contract` field in `contract_field_values` (and `search_answers` if the workorder requires answers) with genuine computed/verified content — placeholders fail Gate G7.
-   - If the workorder specifies custom target paths, list them in `custom_target_paths`; if it requests an extra artifact file under `/app/output/`, produce it before Stage 4.
+### Semantic Review — Write `/app/work/reviewed_decisions.json` (Optional when defaults suffice)
+Inspect `/app/work/review_digest.md` against the real `/input` files and original workorder. Write `/app/work/reviewed_decisions.json` whenever the workorder requires:
+- **Executable recovery operations** (`operations[]`: `restore` / `copy` / `place` from an exact `source` to an exact output-relative `destination`, verified by SHA-256).
+- **Version / split adjudications** (`version_decisions[]`: resolve `fork_conflict` or `ERR_AMBIGUOUS_BASENAME_REF`, or split false merges via `{"relation": "separate_documents", "files": [...]}`).
+- **Grounded metadata updates** (`metadata_decisions` keyed by `file_id` or `rel_path`, with `source_file`, `source_locator`, and `evidence_quote`).
+- **Exact custom placement paths** (`custom_target_paths`: exact safe paths relative to `/app/output/`, preserving spaces and filename casing; extra artifacts placed under `/app/output/` or `/app/output/library/` are preserved).
+- **Native `output_contract` values** (`contract_field_values` for ANY contract field including `summary`, `answers`, `recovery_operations`, `responses`, `sources`; or supply a complete `native_result` object for custom/closed schemas).
 
-### Stage 4 — Atomic Materialization, Single-State Rebuild & Bounded Verification
-Rebuilds the identity graph cleanly from scratch, atomically materializes `/app/output/library/` via staging, dual-hashes every `.alias.json` pointer (`pointer_sha256` + `resolved_payload_sha256`), writes all manifests/CSVs/logs/reports, and runs the independent 8-gate verifier:
+```json
+{
+  "operations": [
+    {"action": "restore", "source": "mirror/renamed.md", "destination": "restored/Orion.md"}
+  ],
+  "version_decisions": [
+    {"newer_file": "lab/orion_v2.md", "older_file": "lab/orion_v1.md", "relation": "administratively_supersedes", "reason": "Confirmed in admin notes"},
+    {"relation": "separate_documents", "files": ["report_a.md", "report_b.md"], "reason": "Independent reports"}
+  ],
+  "metadata_decisions": {},
+  "custom_target_paths": {"lab/orion_v2.md": "archive/P7/My Report.PDF"},
+  "contract_field_values": {},
+  "native_result": null,
+  "search_answers": []
+}
+```
+
+### Command 2 — Execute Operations, Finalize Native Output & Verify
+Executes all requested recovery operations, rebuilds the identity DAG cleanly, atomically materializes `/app/output/library/` (preserving restricted `0600` modes, withholding `disclosure_prohibited` raw payloads, and preserving any extra files you created), projects `/app/output/result.json` to match the native `output_contract` (including closed `additionalProperties: false` schemas), and runs the integrated 8-gate integrity verifier:
 
 ```bash
 python3 /skills/weekly-skill/scripts/finalize_and_verify.py --work /app/work --output /app/output
 ```
 
-Confirm independent third-party replay against `/input`:
-```bash
-python3 /skills/weekly-skill/scripts/replay_verify.py --output-dir /app/output --input-dir /input
-```
+## Final Check & Conditional Deliverables
+1. Inspect the concise JSON output of Command 2 (`overall_pass`, `final_status`, `failed_gates`, `unresolved_items`) and verify `/app/output/result.json` directly against `/input/case.json` and `/input/task.md`.
+2. If any hard gate fails, fix the specific affected item (at most 2–3 repair passes); never fabricate evidence or conceal genuine blockers — preserve honest `partial` status with explicit `uncertainty` when an operation cannot be completed.
+3. If the workorder requires editable Office, slide, or diagram outputs, also render real PDF/PNG previews under `/app/output/` for visual inspection.
+4. Independent third-party replay is bundled at `/app/output/replay_verify.py` (`python3 /app/output/replay_verify.py --output-dir /app/output --input-dir /input`).
 
-**Post-Finalization Mechanical Check & Bounded Repair Rule**:
-1. After Stage 4, inspect `/app/output/result.json` directly: confirm original `case_id`, final `status` (`completed` vs `partial`), every requested `output_contract` field, all `required_files`, and every original workorder task item. A gate PASS alone does not prove semantic completeness.
-2. If any gate fails, inspect `failed_gates` and fix the root cause in at most 2–3 repair cycles. If the same deterministic failure repeats, stop retrying that operation, never weaken verification rules or fabricate evidence, and preserve the honest `partial` `/app/output/result.json` with explicit `uncertainty` and `exceptions_and_recovery.json`.
+## Core Safety & Integrity Guarantees
+- **Read-only `/input` & zero silent drops**: `ingested + deduplicated_alias + quarantined + skipped_with_reason == total_discovered`.
+- **Permission & disclosure hygiene**: Owner-only `0600` stays `0600`; confidential/no-disclosure files are withheld from public payloads and metadata catalogs.
+- **Intent-aware search**: Current-version queries referencing an obsolete filename promote `canonical_current` first while recording the supersession trace.
 
----
-
-## Core Grounding & Safety Rules
-- **Never mutate `/input`** and never follow symlinks escaping `/input`.
-- **Never widen restricted permissions** (e.g. `0600` stays `0600`); record `posix_mode`, `declared_access_policy`, `effective_readability`, and `authorized_for_disclosure` separately.
-- **Zero silent drops**: `ingested + deduplicated_alias + quarantined + skipped_with_reason == total_discovered`, verified independently against `/input`.
-- **Separate administrative version status from scientific revision**: distinguish `administratively_supersedes`, `content_revision_of`, `exact_duplicate_of`, `alias_of`, `alternate_representation_of`, and `conflicts_with`. Allow `canonical_file_id = null` for obsolete singletons or unresolved conflicts.
-
-## Deliverables Produced Under `/app/output/`
-- `result.json`, `verification_report.json`, `requirement_coverage.json`, `handover_report.md`
-- `library/` (`canonical/`, `versions_archive/`, `duplicates_aliases/`, `conflicts_review/`, `admin_notes/`, `quarantine/`)
-- `manifest.json`, `metadata_catalog.json`, `metadata_catalog.csv`, `version_lineage.json`
-- `SHA256SUMS.txt`, `directory_tree.txt`, `archive_handover_card.json`
-- `search_results.json`, `repair_actions.jsonl`, `exceptions_and_recovery.json`, `operation_log.jsonl`, `replay_verify.py`
-
-## Bundled Templates, References & Self-Contained Verification Kit
+## Bundled Resources
 - Templates & schema: `templates/directory_template.yaml`, `templates/metadata_mapping.json`, `schemas/result_schema.json`
-- Specifications: `references/directory_and_version_spec.md`, `references/exception_recovery_playbook.md`
-- Minimal illustrative example: `examples/minimal_example.md`
-- Self-contained synthetic evaluation kit (A01–A16 negative controls & regressions): `eval_kit/README.md`
+- Specifications & example: `references/directory_and_version_spec.md`, `references/exception_recovery_playbook.md`, `examples/minimal_example.md`
+- Offline verification suite (`A01–A20`): `eval_kit/README.md`

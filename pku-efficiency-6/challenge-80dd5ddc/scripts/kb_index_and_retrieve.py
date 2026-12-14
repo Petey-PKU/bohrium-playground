@@ -257,6 +257,38 @@ def audit_and_index_corpus(input_dir: pathlib.Path, op_log: pathlib.Path) -> Dic
             r["chunk_count"] = 0
             continue
 
+        # Enforce authorized_for_disclosure isolation: never leak restricted raw text into public evidence_index / dossier / CSV!
+        if not r.get("authorized_for_disclosure", True):
+            texts[fid] = ""
+            xlsx_rows_by_fid[fid] = []
+            truncated_by_fid[fid] = False
+            approx_pdf_by_fid[fid] = False
+            r["extraction_method"] = "redacted_disclosure_policy"
+            r["extraction_truncated"] = False
+            r["approximate_pdf_fallback"] = False
+            r["extraction_warnings"] = ["disclosure_restricted_redacted"]
+            r["extraction_status"] = "disclosure_restricted"
+            r["chunk_count"] = 0
+            doc_meta[fid] = {
+                "title": "[REDACTED: restricted disclosure policy]",
+                "internal_version": None,
+                "document_date": None,
+                "doi": None,
+                "is_admin_note": False,
+                "sections": [],
+                "page_count": None,
+            }
+            r["metadata"] = doc_meta[fid]
+            add_exc(
+                "ERR_DISCLOSURE_RESTRICTED",
+                r["rel_path"],
+                "File marked restricted/confidential (authorized_for_disclosure=false); raw text excluded from public index and outputs.",
+                "warning",
+                "Obtain disclosure authorization before citing or publishing file contents.",
+                fid,
+            )
+            continue
+
         sha = r["sha256"]
         cache_key = (sha, r["sniff"]["detected_kind"], bool(r["sniff"].get("is_corrupt")), bool(r["sniff"].get("is_empty"))) if sha else None
         if cache_key and cache_key in sha_cache:
@@ -283,13 +315,22 @@ def audit_and_index_corpus(input_dir: pathlib.Path, op_log: pathlib.Path) -> Dic
         r["chunk_count"] = len(fchunks)
 
         if ext.get("error"):
-            r["extraction_status"] = "failed"
-            add_exc("ERR_EXTRACTION_FAILED", r["rel_path"], str(ext["error"]), "error", "Inspect encryption/corruption.", fid)
+            if r["sniff"].get("pdf_eof_missing") and ext.get("error") == "truncated_pdf_missing_eof":
+                r["sniff"]["is_corrupt"] = True
+                r["sniff"]["corrupt_reason"] = "truncated_pdf_missing_eof"
+                r["extraction_status"] = "failed"
+                add_exc("ERR_CORRUPT_FILE", r["rel_path"], "truncated_pdf_missing_eof (unrecoverable)", "error", "Provide intact PDF copy.", fid)
+            else:
+                r["extraction_status"] = "failed"
+                add_exc("ERR_EXTRACTION_FAILED", r["rel_path"], str(ext["error"]), "error", "Inspect encryption/corruption.", fid)
         elif any(w.startswith("scanned_or_low_text_pages:") for w in r["extraction_warnings"]):
             r["extraction_status"] = "partial_scanned_no_text" if fchunks else "scanned_no_text"
             add_exc("ERR_SCANNED_NO_TEXT", r["rel_path"], f"Low/no text layer ({r['extraction_warnings']}).", "warning", "Run OCR with matching language pack.", fid)
             if "ocr_global_budget_exhausted" in r["extraction_warnings"]:
                 add_exc("ERR_OCR_BUDGET_EXCEEDED", r["rel_path"], "Global 120s OCR budget exhausted.", "warning", "Run offline OCR on remaining pages.", fid)
+        elif any(w == "truncated_pdf_eof_recovered" for w in r["extraction_warnings"]):
+            r["extraction_status"] = "indexed" if fchunks else "no_text"
+            add_exc("WARN_PDF_EOF_RECOVERED", r["rel_path"], "PDF lacked trailing %%EOF marker but readable pages were recovered in read-only mode.", "warning", "Verify PDF completeness against original source if needed.", fid)
         else:
             r["extraction_status"] = "indexed" if fchunks else "no_text"
 
@@ -662,6 +703,7 @@ def _build_version_lineage(
         and r["sniff"]["detected_kind"] not in ("zip", "tar", "gzip", "csv", "tsv", "xlsx")
         and not doc_meta[r["file_id"]]["is_admin_note"]
     ]
+    similarity_candidates: List[Dict[str, Any]] = []
     for i in range(len(eligible)):
         for j in range(i + 1, len(eligible)):
             fa, fb = eligible[i], eligible[j]
@@ -675,16 +717,30 @@ def _build_version_lineage(
                 continue
             ta = re.sub(r"\s+", " ", (doc_meta[fa]["title"] or "").lower()).strip()
             tb = re.sub(r"\s+", " ", (doc_meta[fb]["title"] or "").lower()).strip()
-            if len(ta) >= 12 and ta == tb:
-                union(fa, fb)
-                continue
             sa, sb = tok_sets[fa], tok_sets[fb]
             jacc = len(sa & sb) / len(sa | sb) if (sa and sb) else 0.0
-            if jacc >= 0.45:
+            stem_a = _normalize_stem(by_id[fa]["filename"])
+            stem_b = _normalize_stem(by_id[fb]["filename"])
+            # Strong auto-union ONLY on identical non-generic title (with shared wording or same stem) or same normalized stem + high overlap!
+            # Moderate Jaccard similarity (e.g. shared lab template across independent reports) is surfaced as a candidate, NOT auto-merged into fork_conflict!
+            if len(ta) >= 12 and ta == tb and (jacc >= 0.35 or (len(stem_a) >= 4 and stem_a == stem_b)):
                 union(fa, fb)
                 continue
-            if len(_normalize_stem(by_id[fa]["filename"])) >= 4 and _normalize_stem(by_id[fa]["filename"]) == _normalize_stem(by_id[fb]["filename"]) and jacc >= 0.20:
+            if len(stem_a) >= 4 and stem_a == stem_b and jacc >= 0.40:
                 union(fa, fb)
+                continue
+            if jacc >= 0.85 and len(sa) >= 25 and len(sb) >= 25:
+                union(fa, fb)
+                continue
+            if jacc >= 0.42:
+                similarity_candidates.append({
+                    "file_a": by_id[fa]["rel_path"],
+                    "file_b": by_id[fb]["rel_path"],
+                    "file_id_a": fa,
+                    "file_id_b": fb,
+                    "jaccard_similarity": round(jacc, 3),
+                    "note": "Shared wording/template candidate; kept as separate documents unless explicitly linked by admin notes or version_decisions.",
+                })
 
     doc_map: Dict[str, List[str]] = defaultdict(list)
     for r in records:
@@ -840,6 +896,7 @@ def _build_version_lineage(
         "alias_to_docs": dict(alias_to_docs),
         "exact_duplicate_groups": exact_groups,
         "admin_directives": directives,
+        "similarity_candidates": similarity_candidates,
         "ambiguities": ambiguities,
         "warnings": warnings,
     }
@@ -878,16 +935,18 @@ class HybridFivePoolRetriever:
         self.alias_to_docs: Dict[str, List[str]] = lineage.get("alias_to_docs") or {}
 
         rec_by_id = {r["file_id"]: r for r in records}
-        # Exclude exact_duplicate_alias AND ineligible/corrupt/unauthorized files BEFORE computing BM25 N/df/avgdl!
+        # Exclude exact_duplicate_alias AND ineligible/corrupt/unauthorized/disclosure-restricted files BEFORE computing BM25!
         self.indexed_chunks: List[Dict[str, Any]] = [
             ch
             for ch in chunks
             if ch.get("version_status") not in ("exact_duplicate_alias", "unreadable_or_corrupt")
             and rec_by_id.get(ch["file_id"], {}).get("readable", True)
             and rec_by_id.get(ch["file_id"], {}).get("authorized_for_processing", True)
+            and rec_by_id.get(ch["file_id"], {}).get("authorized_for_disclosure", True)
             and not rec_by_id.get(ch["file_id"], {}).get("sniff", {}).get("is_corrupt", False)
         ]
         self.doc_tokens: List[Counter] = []
+        self.content_tokens: List[Counter] = []
         self.doc_lens: List[int] = []
         self.doc_anchors: List[Set[str]] = []
         self.df: Counter = Counter()
@@ -895,9 +954,11 @@ class HybridFivePoolRetriever:
         for ch in self.indexed_chunks:
             doc = self.docs_by_id.get(ch.get("document_id", ""), {})
             aliases_str = " ".join(doc.get("aliases") or [])
-            toks = tokenize_search(f"{ch['rel_path']} {aliases_str} {ch.get('section') or ''} {ch.get('normalized_search_text') or ch['text']}", expand_bilingual=False)
+            content_toks = tokenize_search(f"{ch.get('section') or ''} {ch.get('normalized_search_text') or ch['text']}", expand_bilingual=False)
+            toks = tokenize_search(f"{ch['rel_path']} {aliases_str}", expand_bilingual=False) + content_toks
             c = Counter(toks)
             self.doc_tokens.append(c)
+            self.content_tokens.append(Counter(content_toks))
             self.doc_lens.append(len(toks))
             self.doc_anchors.append(set(extract_technical_signals(ch.get("raw_text") or ch["text"])))
             for t in c.keys():
@@ -906,50 +967,60 @@ class HybridFivePoolRetriever:
         self.N = len(self.indexed_chunks)
         self.avgdl = (sum(self.doc_lens) / self.N) if self.N else 1.0
 
-    def search(self, query: str) -> Dict[str, Any]:
+    def search(self, query: str, is_historical_scope: bool = False) -> Dict[str, Any]:
         # Original query tokens (for true coverage) + bilingual bridged tokens (for cross-lingual recall!)
         orig_toks = set(tokenize_search(query, expand_bilingual=False))
         exp_toks = set(tokenize_search(query, expand_bilingual=True))
         q_anchors = set(extract_technical_signals(query))
         q_low = query.lower()
 
-        # Layer 1: Direct alias / filename / document forwarding!
+        # Layer 1: Direct alias / filename / document forwarding (for ROUTING, kept separate from factual support!)
         alias_matched_docs: Dict[str, List[str]] = defaultdict(list)
+        alias_toks_in_query: Set[str] = set()
         for ak, dids in self.alias_to_docs.items():
             if len(ak) >= 4 and ak in q_low:
+                alias_toks_in_query.update(tokenize_search(ak, expand_bilingual=False))
                 for did in dids:
                     alias_matched_docs[did].append(ak)
+        substantive_orig_toks = (orig_toks - alias_toks_in_query) or orig_toks
 
         scored: List[Tuple[float, Dict[str, Any], Dict[str, Any]]] = []
         for idx, ch in enumerate(self.indexed_chunks):
             tf_map = self.doc_tokens[idx]
+            content_tf = self.content_tokens[idx]
             dl = self.doc_lens[idx]
             bm25 = 0.0
+            content_bm25 = 0.0
             matched_exp: List[str] = []
-            matched_orig: List[str] = []
+            matched_content: List[str] = []
             for qt in exp_toks:
                 tf = tf_map.get(qt, 0)
                 if tf == 0:
                     continue
                 matched_exp.append(qt)
-                if qt in orig_toks:
-                    matched_orig.append(qt)
                 df = self.df.get(qt, 0)
                 idf = math.log(1.0 + (self.N - df + 0.5) / (df + 0.5))
                 w = 1.0 if qt in orig_toks else 0.75
-                bm25 += w * idf * (tf * (self.k1 + 1.0)) / (tf + self.k1 * (1.0 - self.b + self.b * dl / self.avgdl))
+                term_sc = w * idf * (tf * (self.k1 + 1.0)) / (tf + self.k1 * (1.0 - self.b + self.b * dl / self.avgdl))
+                bm25 += term_sc
+                ctf = content_tf.get(qt, 0)
+                if ctf > 0 and (qt in substantive_orig_toks or qt not in orig_toks):
+                    matched_content.append(qt)
+                    content_bm25 += w * idf * (ctf * (self.k1 + 1.0)) / (ctf + self.k1 * (1.0 - self.b + self.b * dl / self.avgdl))
 
             anchor_hits = sorted(q_anchors & self.doc_anchors[idx])
             anchor_bonus = self.anchor_weight * len(anchor_hits)
 
             doc_id = ch.get("document_id", "")
             ahits = alias_matched_docs.get(doc_id, [])
-            alias_bonus = 6.0 * len(ahits)
+            # Moderate routing bonus so alias forwarding surfaces the doc without faking factual support!
+            alias_bonus = 3.0 * min(2, len(ahits))
 
             path_overlap = len(orig_toks & set(tokenize_search(ch["rel_path"], expand_bilingual=False)))
             path_bonus = self.path_weight * path_overlap
 
-            # Effective term coverage counts both direct hits and cross-lingual bridged hits
+            # Decouple factual content coverage from filename/alias routing!
+            content_cov = min(1.0, len(set(matched_content)) / max(1, len(substantive_orig_toks)))
             eff_cov = min(1.0, len(set(matched_exp)) / max(1, len(orig_toks)))
             total = bm25 + anchor_bonus + alias_bonus + path_bonus + self.cov_weight * eff_cov
 
@@ -957,7 +1028,15 @@ class HybridFivePoolRetriever:
                 scored.append((
                     round(total, 4),
                     ch,
-                    {"bm25": round(bm25, 4), "anchor_hits": anchor_hits, "alias_forwarded": ahits, "term_coverage": round(eff_cov, 3), "matched_terms": sorted(matched_exp)[:15]},
+                    {
+                        "bm25": round(bm25, 4),
+                        "content_bm25": round(content_bm25, 4),
+                        "anchor_hits": anchor_hits,
+                        "alias_forwarded": ahits,
+                        "term_coverage": round(eff_cov, 3),
+                        "content_term_coverage": round(content_cov, 3),
+                        "matched_terms": sorted(matched_exp)[:15],
+                    },
                 ))
 
         scored.sort(key=lambda x: x[0], reverse=True)
@@ -1015,11 +1094,17 @@ class HybridFivePoolRetriever:
                     historical_pool.append(pack(sc, ch, bd))
                     per_file_cnt[fid] += 1
 
-        # Pool 5: Blocked materials matching query (includes no_text & partial_scanned_no_text!)
+        # Pool 5: Blocked materials matching query (includes disclosure_restricted, no_text & partial_scanned_no_text!)
         blocked_pool: List[Dict[str, Any]] = []
         for r in self.records:
-            if not r["readable"] or r["sniff"].get("is_corrupt") or r["extraction_status"] in ("scanned_no_text", "partial_scanned_no_text", "no_text", "failed", "permission_denied", "broken_symlink", "symlink_outside_scope"):
-                rtoks = set(tokenize_search(r["rel_path"] + " " + (r.get("metadata", {}).get("title") or ""), expand_bilingual=False))
+            if (
+                not r["readable"]
+                or not r.get("authorized_for_disclosure", True)
+                or r["sniff"].get("is_corrupt")
+                or r["extraction_status"] in ("scanned_no_text", "partial_scanned_no_text", "no_text", "failed", "permission_denied", "broken_symlink", "symlink_outside_scope", "disclosure_restricted")
+            ):
+                safe_title = "" if not r.get("authorized_for_disclosure", True) else (r.get("metadata", {}).get("title") or "")
+                rtoks = set(tokenize_search(r["rel_path"] + " " + safe_title, expand_bilingual=False))
                 ov = sorted(orig_toks & rtoks)
                 if ov or (r["filename"].lower() in q_low):
                     blocked_pool.append({
@@ -1027,6 +1112,7 @@ class HybridFivePoolRetriever:
                         "rel_path": r["rel_path"],
                         "extraction_status": r["extraction_status"],
                         "posix_mode": r["posix_mode"],
+                        "authorized_for_disclosure": r.get("authorized_for_disclosure", True),
                         "matched_query_terms": ov,
                     })
 
@@ -1035,11 +1121,13 @@ class HybridFivePoolRetriever:
         sup_overlap = sorted(cur_docs & hist_docs)
         fork_docs = sorted({h["document_id"] for h in conflicting_pool})
 
-        top_pool = current_pool + conflicting_pool + admin_pool
+        top_pool = current_pool + conflicting_pool + admin_pool + (historical_pool if is_historical_scope else [])
         max_sc = max([h["score"] for h in top_pool], default=0.0)
-        max_cov = max([h["breakdown"]["term_coverage"] for h in top_pool[:3]], default=0.0)
-        top_anchors = sum(len(h["breakdown"]["anchor_hits"]) + len(h["breakdown"]["alias_forwarded"]) for h in top_pool[:3])
-        low_evidence = (max_sc < self.min_score) or (max_cov < self.min_cov and top_anchors == 0)
+        max_content_sc = max([h["breakdown"].get("content_bm25", 0.0) for h in top_pool[:4]], default=0.0)
+        max_content_cov = max([h["breakdown"].get("content_term_coverage", 0.0) for h in top_pool[:4]], default=0.0)
+        top_factual_anchors = sum(len(h["breakdown"]["anchor_hits"]) for h in top_pool[:3])
+        # Alias routing alone NEVER suppresses low_evidence_abstention_candidate!
+        low_evidence = (max_content_sc < 0.8 and top_factual_anchors == 0) or (max_content_cov < self.min_cov and top_factual_anchors == 0)
 
         return {
             "query": query,
@@ -1054,37 +1142,49 @@ class HybridFivePoolRetriever:
                 "fork_conflict_documents": fork_docs,
                 "low_evidence_abstention_candidate": low_evidence,
                 "top_score": max_sc,
-                "top_term_coverage": max_cov,
+                "top_content_score": round(max_content_sc, 4),
+                "top_term_coverage": round(max_content_cov, 3),
             },
         }
 
 
 # ---------------------------------------------------------------------------
-# Compact Document Identity Outline Map + Evidence-ID Dossier
+# Compact Deduplicated Evidence Bank + Streamlined QA Dossier (v3.0)
 # ---------------------------------------------------------------------------
 
 def build_qa_dossier(contract: Dict[str, Any], corpus: Dict[str, Any], retrievals: List[Dict[str, Any]]) -> str:
     lines: List[str] = [
-        f"# Grounded QA Evidence Dossier (v2.0) — `{contract['case_id']}`",
+        f"# Grounded QA Evidence Dossier (v3.0) — `{contract['case_id']}`",
         "",
-        "## 1. Case Contract & Corpus Outline Map",
-        f"- `case_id`: `{contract['case_id']}` | `output_contract_fields`: `{json.dumps(contract['output_contract_fields'], ensure_ascii=False)}`",
-        f"- Files: **{len(corpus['records'])}** | Evidence Units (`E0001..E{len(corpus['chunks']):04d}`): **{len(corpus['chunks'])}** | Questions/Searches: **{len(contract['questions'])}**",
-        "",
-        "### Complete Document Identity & Outline Map",
+        "## 1. Native Workorder Contract & Corpus Map",
+        f"- `case_id`: `{contract['case_id']}` | `additionalProperties`: `{contract.get('additional_properties_allowed', True)}`",
+        f"- `required_fields`: `{json.dumps(contract['output_contract_fields'], ensure_ascii=False)}` | `field_types`: `{json.dumps(contract.get('output_contract_types') or {}, ensure_ascii=False)}`",
+        f"- `required_output_files`: `{json.dumps(contract.get('required_output_files') or [], ensure_ascii=False)}`",
+        f"- Corpus: **{len(corpus['records'])}** files | **{len(corpus['chunks'])}** evidence units (`E0001..E{len(corpus['chunks']):04d}`) | **{len(contract['questions'])}** questions",
     ]
+    if contract.get("output_contract_raw") is not None:
+        raw_c = json.dumps(contract["output_contract_raw"], ensure_ascii=False)
+        lines.append(f"- `native_output_contract_raw`: `{raw_c[:1200]}`" + (" ..." if len(raw_c) > 1200 else ""))
+    if contract.get("suggested_task_items"):
+        lines.append(f"- Advisory `task.md` instructions (NOT forced as QA answers unless required): `{json.dumps([x['text'] for x in contract['suggested_task_items'][:8]], ensure_ascii=False)}`")
+
+    lines.append("\n### Document Identity & Version Map")
     for doc in corpus["lineage"]["documents"]:
-        lines.append(f"- **{doc['document_id']}** | Canonical=`{doc['canonical_path']}` | ForkConflict=`{doc['fork_conflict']}` | Aliases=`{doc['aliases'][:6]}`")
+        lines.append(f"- **{doc['document_id']}** | Canonical=`{doc['canonical_path']}` | ForkConflict=`{doc['fork_conflict']}` | Aliases=`{doc['aliases'][:5]}`")
         for m in doc["members"]:
             r = next(x for x in corpus["records"] if x["file_id"] == m["file_id"])
             md = r.get("metadata") or {}
+            disc = "" if r.get("authorized_for_disclosure", True) else " | DISCLOSURE_RESTRICTED"
             lines.append(
                 f"  - `{r['file_id']}` `{r['rel_path']}` | `{r['version_label']}` (`{r['version_status']}`) | "
-                f"kind=`{r['sniff']['detected_kind']}` | perm=`{r['posix_mode']}` | status=`{r['extraction_status']}` | "
-                f"title=`{md.get('title')}` | pages=`{md.get('page_count')}` | sections=`{md.get('sections')[:6]}`"
+                f"kind=`{r['sniff']['detected_kind']}` | perm=`{r['posix_mode']}` | status=`{r['extraction_status']}`{disc} | title=`{md.get('title')}`"
             )
+    if corpus["lineage"].get("similarity_candidates"):
+        lines.append("\n### Similarity Review Candidates (Kept Separate Unless Linked)")
+        for sc in corpus["lineage"]["similarity_candidates"][:10]:
+            lines.append(f"- `{sc['file_a']}` <-> `{sc['file_b']}` (Jaccard={sc['jaccard_similarity']})")
 
-    admin_recs = [r for r in corpus["records"] if r["readable"] and r.get("metadata", {}).get("is_admin_note")]
+    admin_recs = [r for r in corpus["records"] if r["readable"] and r.get("authorized_for_disclosure", True) and r.get("metadata", {}).get("is_admin_note")]
     if admin_recs:
         lines.append("\n## 2. Administrative Version Notes & Alias Tables")
         for ar in admin_recs:
@@ -1093,81 +1193,93 @@ def build_qa_dossier(contract: Dict[str, Any], corpus: Dict[str, Any], retrieval
             lines.append("```text")
             if len(raw_adm) > 6000:
                 lines.append(raw_adm[:6000])
-                lines.append(f"\n[TRUNCATED at 6000/{len(raw_adm)} chars — inspect remaining with: --read-doc {ar['file_id']} --offset 6000]")
+                lines.append(f"\n[TRUNCATED at 6000/{len(raw_adm)} chars — inspect remaining with: --read-doc {ar['file_id']} --char-offset 6000 --max-chars 6000]")
             else:
                 lines.append(raw_adm)
             lines.append("```")
 
-    lines.append("\n## 3. Question-by-Question 5-Pool Evidence Packets (Cite Using `evidence_id`!)")
+    # Collect UNIQUE retrieved evidence cards ONCE across all questions to avoid 5x raw-text repetition!
+    unique_evidence: Dict[str, Dict[str, Any]] = {}
+    lines.append("\n## 3. Question-by-Question Evidence Pointers (See Deduplicated Evidence Bank Below)")
     for item in retrievals:
         qid, q, ret = item["question_id"], item["question"], item["retrieval"]
         al = ret["alerts"]
-        lines.append(f"\n### {qid} (`{item['question_type']}`): {q}")
-        lines.append(f"- **Alerts**: `low_evidence={al['low_evidence_abstention_candidate']}` (score={al['top_score']}, cov={al['top_term_coverage']}) | `supersession_overlap={al['version_supersession_overlap_documents']}` | `fork_conflicts={al['fork_conflict_documents']}` | `blocked={[b['rel_path'] for b in al['access_or_format_blocked']]}`")
-
-        for pool_title, pool_key in (
-            ("Current Canonical Evidence", "current_evidence"),
-            ("Conflicting Fork Evidence (UNRESOLVED — CITE BOTH SIDES!)", "conflicting_evidence"),
-            ("Administrative Notes Evidence", "administrative_evidence"),
-            ("Historical / Superseded Evidence (CONTRAST ONLY unless question targets history!)", "historical_evidence"),
+        comp_tag = "" if item.get("is_compulsory", True) else " [optional/fallback]"
+        lines.append(f"\n### {qid} (`{item['question_type']}`{comp_tag}): {q}")
+        lines.append(
+            f"- **Alerts**: `low_evidence={al['low_evidence_abstention_candidate']}` "
+            f"(content_score={al.get('top_content_score')}, content_cov={al['top_term_coverage']}) | "
+            f"`supersession_overlap={al['version_supersession_overlap_documents']}` | "
+            f"`fork_conflicts={al['fork_conflict_documents']}` | "
+            f"`blocked={[b['rel_path'] for b in al['access_or_format_blocked']]}`"
+        )
+        for pool_label, pool_key, cap in (
+            ("Current", "current_evidence", 4),
+            ("Conflicting", "conflicting_evidence", 4),
+            ("Admin", "administrative_evidence", 3),
+            ("Historical", "historical_evidence", 3),
         ):
-            hits = ret.get(pool_key) or []
+            hits = (ret.get(pool_key) or [])[:cap]
             if not hits:
                 continue
-            lines.append(f"- **{pool_title}**:")
+            ptrs = []
             for h in hits:
-                lines.append(f"  - **`{h['evidence_id']}`** `{h['rel_path']}` | `{h['version_label']}` (`{h['version_status']}`) | `{h['locator']}` | score={h['score']} | alias={h['breakdown']['alias_forwarded']}")
-                # Preserve REAL newlines verbatim (NEVER convert \n -> ' / ' which breaks exact quote_anchor copy!)
-                raw_h = h["raw_text"]
-                lines.append("    ```text")
-                if len(raw_h) > 900:
-                    lines.append(raw_h[:900])
-                    lines.append(f"[TRUNCATED at 900/{len(raw_h)} chars — use --read-doc {h['evidence_id']} --offset 900]")
-                else:
-                    lines.append(raw_h)
-                lines.append("    ```")
-
+                eid = h["evidence_id"]
+                if eid not in unique_evidence:
+                    unique_evidence[eid] = h
+                alias_tag = " [alias]" if h["breakdown"].get("alias_forwarded") else ""
+                ptrs.append(f"`{eid}` (`{h['rel_path']}`, `{h['version_label']}`, `{h['locator']}`, sc={h['score']}{alias_tag})")
+            lines.append(f"- **{pool_label}**: " + "; ".join(ptrs))
         if ret["blocked_materials"]:
-            lines.append(f"- **Blocked / Unreadable Materials**: `{json.dumps(ret['blocked_materials'], ensure_ascii=False)}`")
+            lines.append(f"- **Blocked**: `{json.dumps(ret['blocked_materials'], ensure_ascii=False)}`")
+
+    if unique_evidence:
+        lines.append("\n## 4. Deduplicated Evidence Bank (Each Retrieved `evidence_id` Shown Once)")
+        for eid in sorted(unique_evidence.keys()):
+            h = unique_evidence[eid]
+            lines.append(f"\n### `{eid}` — `{h['rel_path']}` | `{h['version_label']}` (`{h['version_status']}`) | `{h['locator']}`")
+            raw_h = h["raw_text"]
+            lines.append("```text")
+            if len(raw_h) > 900:
+                lines.append(raw_h[:900])
+                lines.append(f"[TRUNCATED at 900/{len(raw_h)} chars — use --read-doc {eid} --offset 900]")
+            else:
+                lines.append(raw_h)
+            lines.append("```")
 
     lines.append("""
-## 4. Streamlined Stage-3 Answer Schema (`/app/work/grounded_answers.json`)
-Cite by stable **`evidence_id`** + short exact **`quote_anchor`** (Stage 4 automatically fills authoritative `file_path`, `sha256_prefix`, `version_label`, `page`, `paragraph_index`, `line_range`, `sheet_name`, `row_number`, `cell_range`, `locator`, and exact `verbatim_quote` from `raw_text`!):
+## 5. Flexible Stage-2 Answer Draft (`/app/work/grounded_answers.json`)
+Write concise answers citing `evidence_id` (omitting `quote_anchor` quotes the entire evidence chunk cleanly!). Shorthand AND full multi-claim formats are BOTH supported:
 ```json
 {
   "answers": [
     {
-      "question_id": "Q1",
-      "question": "...",
-      "support_status": "supported | partially_supported | conflicting_evidence | insufficient_or_absent | blocked_by_access_or_format",
-      "answer_summary": "Concise grounded answer referencing file, version, and coordinate.",
-      "claims": [
-        {
-          "claim_id": "Q1-C1",
-          "claim_text": "Single atomic scientific claim with exact values & units.",
-          "support_status": "supported",
-          "evidence": [
-            {
-              "evidence_id": "E0012",
-              "citation_role": "primary_evidence | historical_comparison | historical_target | conflict_side_a | conflict_side_b | admin_directive",
-              "quote_anchor": "short unique exact substring inside E0012 (or omit to quote full E0012)"
-            }
-          ]
-        }
-      ],
-      "version_notes": "Explain canonical version selection and any superseded differences.",
-      "uncertainty_and_gaps": {
-        "missing_evidence": null,
-        "searched_scope": ["DOC-001", "protocols/protocol_update_feb.md"],
-        "blocked_files": [],
-        "recovery_action": null
-      }
+      "id": "Q1",
+      "answer": "Concise grounded answer citing file, version, and coordinate.",
+      "evidence": ["E0012"]
+    },
+    {
+      "id": "Q2",
+      "answer": "Exposure changed from 20 ms (v1) to 30 ms (v2).",
+      "evidence": [
+        {"id": "E0008", "role": "historical_comparison"},
+        {"id": "E0010", "role": "primary_evidence"}
+      ]
+    },
+    {
+      "id": "Q3",
+      "support_status": "insufficient_or_absent",
+      "answer": "The library does not report ambient humidity.",
+      "missing": "Ambient humidity measurements",
+      "searched": ["All supplied documents"]
     }
   ],
+  "version_decisions": [],
   "contract_field_values": {},
-  "additional_uncertainty": []
+  "native_result": null
 }
-```""")
+```
+*(Put any case-required `output_contract` fields in `contract_field_values`, or supply an exact closed-schema `result.json` object in `native_result` when `case.json` defines a custom non-standard shape!)*""")
     return "\n".join(lines) + "\n"
 
 
@@ -1197,11 +1309,12 @@ def run_stage1(input_dir: pathlib.Path, work_dir: pathlib.Path, output_dir: path
 
     retrievals: List[Dict[str, Any]] = []
     for qobj in contract["questions"]:
-        ret = retriever.search(qobj["question"])
+        ret = retriever.search(qobj["question"], is_historical_scope=bool(qobj.get("is_historical_scope")))
         retrievals.append({
             "question_id": qobj["question_id"],
             "original_id": qobj["original_id"],
             "question_type": qobj["question_type"],
+            "is_compulsory": bool(qobj.get("is_compulsory", True)),
             "question": qobj["question"],
             "source_locator": qobj["source_locator"],
             "retrieval": ret,
@@ -1262,13 +1375,17 @@ def run_stage1(input_dir: pathlib.Path, work_dir: pathlib.Path, output_dir: path
     write_json_atomic(output_dir / "kb_contract_snapshot.json", {
         "case_id": contract["case_id"],
         "output_contract_fields": contract["output_contract_fields"],
+        "output_contract_all_properties": contract.get("output_contract_all_properties") or contract["output_contract_fields"],
         "output_contract_types": contract.get("output_contract_types") or {},
+        "output_contract_nullable": contract.get("output_contract_nullable") or {},
+        "additional_properties_allowed": bool(contract.get("additional_properties_allowed", True)),
         "required_output_files": contract.get("required_output_files") or [],
         "questions": [
             {
                 "question_id": q["question_id"],
                 "original_id": q["original_id"],
                 "question": q["question"],
+                "is_compulsory": bool(q.get("is_compulsory", True)),
                 "is_historical_scope": bool(q.get("is_historical_scope")),
                 "source_locator": q["source_locator"],
             }
@@ -1330,7 +1447,7 @@ def run_adhoc_query(output_dir: pathlib.Path, query: str) -> Dict[str, Any]:
     return ret
 
 
-def run_read_doc(output_dir: pathlib.Path, target: str, page: Optional[int] = None, offset: int = 0, max_chars: int = 4000, limit: int = 20) -> Dict[str, Any]:
+def run_read_doc(output_dir: pathlib.Path, target: str, page: Optional[int] = None, offset: int = 0, max_chars: int = 4000, limit: int = 20, char_offset: Optional[int] = None) -> Dict[str, Any]:
     idx_doc = json.loads((output_dir / "evidence_index.json").read_text(encoding="utf-8"))
     chunks = idx_doc["chunks"]
 
@@ -1359,10 +1476,23 @@ def run_read_doc(output_dir: pathlib.Path, target: str, page: Optional[int] = No
 
     if target.startswith("E") and target[1:].isdigit():
         c = next((x for x in chunks if x["evidence_id"] == target), None)
-        return _compact_chunk(c, offset, max_chars) if c else {"error": f"evidence_id {target} not found"}
+        eff_off = char_offset if char_offset is not None else offset
+        return _compact_chunk(c, eff_off, max_chars) if c else {"error": f"evidence_id {target} not found"}
     matched = [x for x in chunks if x["file_id"] == target or x["rel_path"] == target]
     if page is not None:
         matched = [x for x in matched if x.get("page") == page]
+    # Support character-level pagination cleanly on file targets too (fixes --read-doc D0001 --offset 6000 returning []!)
+    if char_offset is not None or (offset > 0 and offset >= len(matched) and matched):
+        eff_char_off = char_offset if char_offset is not None else offset
+        full_joined = "\n\n".join(f"[{c.get('evidence_id')} | {c.get('locator')}]\n{c.get('raw_text') or ''}" for c in matched)
+        return {
+            "target": target,
+            "page": page,
+            "char_offset": eff_char_off,
+            "total_chars": len(full_joined),
+            "has_more": (eff_char_off + max_chars) < len(full_joined),
+            "text_slice": full_joined[eff_char_off : eff_char_off + max_chars],
+        }
     sliced = matched[offset : offset + limit]
     return {
         "target": target,
@@ -1376,16 +1506,17 @@ def run_read_doc(output_dir: pathlib.Path, target: str, page: Optional[int] = No
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Research KB Grounded QA v2.0.1 — Stage 2 indexer & 5-pool retriever")
+    ap = argparse.ArgumentParser(description="Research KB Grounded QA v3.0 — Stage 1 indexer & 5-pool retriever")
     ap.add_argument("--input", help="Input directory")
     ap.add_argument("--work", help="Working directory")
     ap.add_argument("--output", required=True, help="Output directory")
     ap.add_argument("--query", default=None, help="Run ad-hoc alias-forwarding 5-pool search")
     ap.add_argument("--read-doc", default=None, help="Read exact chunks by file_id, rel_path, or evidence_id (e.g. E0012)")
     ap.add_argument("--page", type=int, default=None, help="Optional page filter with --read-doc")
-    ap.add_argument("--offset", type=int, default=0, help="Character offset (for E####) or chunk offset (for file) with --read-doc")
+    ap.add_argument("--offset", type=int, default=0, help="Character offset (for E#### or large offsets) or chunk offset (for file) with --read-doc")
+    ap.add_argument("--char-offset", type=int, default=None, help="Explicit character offset for --read-doc")
     ap.add_argument("--limit", type=int, default=20, help="Max chunks returned for file-level --read-doc")
-    ap.add_argument("--max-chars", type=int, default=4000, help="Max raw_text characters per chunk")
+    ap.add_argument("--max-chars", type=int, default=4000, help="Max raw_text characters per chunk or text slice")
     args = ap.parse_args()
 
     out_dir = pathlib.Path(args.output)
@@ -1393,7 +1524,7 @@ def main() -> int:
         print(json.dumps(run_adhoc_query(out_dir, args.query), ensure_ascii=False, indent=2))
         return 0
     if args.read_doc:
-        print(json.dumps(run_read_doc(out_dir, args.read_doc, page=args.page, offset=args.offset, max_chars=args.max_chars, limit=args.limit), ensure_ascii=False, indent=2))
+        print(json.dumps(run_read_doc(out_dir, args.read_doc, page=args.page, offset=args.offset, max_chars=args.max_chars, limit=args.limit, char_offset=args.char_offset), ensure_ascii=False, indent=2))
         return 0
     if not args.input or not args.work:
         ap.error("--input and --work are required unless --query or --read-doc is specified.")

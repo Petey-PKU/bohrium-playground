@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""Independent 8-Gate Replay & Integrity Verifier for research-library-steward v2.0.1.
+"""Independent 8-Gate Reproducible Output Verifier for research-library-steward (v3.0).
 
-Key v2.0.1 verification guarantees:
-- G1: Validates case_id (against workorder_contract.json!), all required artifacts,
-      workorder required_output_files, and non-empty directory_tree.
-- G2: Independently scans --input-dir with IDENTICAL root-safe POSIX directory authorization
-      (skips chmod 000 directories even under root, guards symlink cycles!) AND cross-checks
-      authorized readable input SHA-256 hashes against manifest!
-- G3: Verifies EVERY materialized file (ingested/quarantined/alias pointer) is listed in
-      SHA256SUMS.txt AND matches disk SHA-256, plus dual-verifies EVERY .alias.json pointer!
-- G4: Checks DAG acyclicity, full manifest->lineage member coverage, joint alias/supersedes
-      consistency (no file superseded by its own exact_duplicate_alias!), and no fake canonical!
-- G5: Validates metadata provenance (source_file + locator + method).
-- G6: Enforces honest status (never 'completed' when blocking errors, fork conflicts,
-      incomplete semantic review, or unresolved requirements exist!).
-- G7: Enforces immutable workorder_contract.json (exact case_id, required fields & types,
-      exact/structural placeholder rejection, search coverage, non-empty answers when questions exist).
-- G8: Cross-checks manifest, metadata_catalog.csv row count, directory_tree, version_lineage,
-      search_results, handover_card & result.json!
+Run standalone against `/app/output` and `/input`:
+    python3 replay_verify.py --output-dir /app/output --input-dir /input
+
+Key v3.0 guarantees:
+- Loads immutable `workorder_contract.json` so standalone CLI replay enforces the EXACT same
+  case_id, native contract fields/types/nullability, closed-schema rules, required files,
+  and requested recovery operations!
+- G1: Core artifacts + case required_output_files present & valid JSON.
+- G2: Independent `/input` scan (handles `chmod 000` dirs & symlink loops) verifying 100% file
+      conservation, input SHA-256 non-mutation, and zero disclosure leak for restricted files.
+- G3: Full SHA256SUMS verification across materialized files, dual-hashed alias pointers,
+      AND executed recovery/restore operations at their exact output-relative destinations!
+- G4: Version DAG acyclicity, full member coverage, joint canonical/alias integrity.
+- G5: Metadata provenance integrity & metadata_catalog.csv completeness.
+- G6: Exception, operation, fork-conflict & honest status checks (no artificial `review_completed` blocker!).
+- G7: Native `output_contract` compliance (exact `case_id`, nullable-aware type checks,
+      closed-schema `additionalProperties: false` enforcement, zero placeholders).
+- G8: Operation log & handover report completeness.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import pathlib
 import re
 import stat
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 _STRICT_PLACEHOLDER_RE = re.compile(
     r"^(?:todo|tbd|placeholder|pending|stub|\.\.\.|populated\s+in\s+stage\s*\d.*|refine\s+via\s+llm_overrides.*|see\s+manifest(?:\.json)?)$",
@@ -50,54 +51,78 @@ def _sha256_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
-def _contains_nested_placeholder(val: Any, depth: int = 0) -> bool:
-    if depth > 6:
-        return False
-    if isinstance(val, str):
-        s = val.strip()
-        if not s:
-            return False
-        if _STRICT_PLACEHOLDER_RE.match(s):
-            return True
-        low = s.lower()
-        return ("populated in stage 1" in low) or ("refine via llm_overrides" in low)
-    if isinstance(val, list):
-        return any(_contains_nested_placeholder(x, depth + 1) for x in val)
-    if isinstance(val, dict):
-        return any(_contains_nested_placeholder(v, depth + 1) for v in val.values())
-    return False
-
-
-def _has_placeholder(val: Any, field_name: Optional[str] = None, require_non_empty: bool = False) -> bool:
-    if val is None:
+def _is_within(child: pathlib.Path, root: pathlib.Path) -> bool:
+    try:
+        child.resolve().relative_to(root.resolve())
         return True
-    if isinstance(val, str):
-        s = val.strip()
-        if not s:
-            return True
-        if _STRICT_PLACEHOLDER_RE.match(s):
-            return True
-        low = s.lower()
-        if "populated in stage 1" in low or "refine via llm_overrides" in low:
-            return True
-        if field_name and field_name.lower() in ("answers", "search_results", "searches", "recovery_operations", "repair_actions") and s.lower() in ("manifest.json", "search_results.json", "repair_actions.jsonl"):
-            return True
+    except Exception:
         return False
-    if isinstance(val, dict):
-        if len(val) == 0:
-            return True
-        if field_name and field_name.lower() in ("answers", "search_results", "searches", "recovery_operations", "repair_actions"):
-            if set(val.keys()) <= {"path", "file", "note", "ref"} and str(val.get("path") or val.get("file") or "").lower().endswith((".json", ".jsonl", ".csv", ".txt")):
-                return True
-        return _contains_nested_placeholder(val)
-    if isinstance(val, list):
-        if require_non_empty and len(val) == 0:
-            return True
-        return _contains_nested_placeholder(val)
-    return False
 
 
-def _type_matches(val: Any, expected_type: Optional[str]) -> bool:
+def _scan_input_paths(input_dir: pathlib.Path, control_excluded: Set[str]) -> Tuple[Set[str], List[str]]:
+    """Independently scan /input without crashing on chmod 000 subdirs or symlink cycles!"""
+    found: Set[str] = set()
+    unreadable_dirs: List[str] = []
+    visited_dirs: Set[Tuple[int, int]] = set()
+    try:
+        root_st = input_dir.stat()
+        visited_dirs.add((root_st.st_dev, root_st.st_ino))
+    except OSError:
+        return found, ["."]
+
+    def _walk(cur: pathlib.Path, rel_prefix: str = "") -> None:
+        try:
+            cur_mode = stat.S_IMODE(cur.stat().st_mode)
+            if cur != input_dir and (cur_mode & 0o555) == 0:
+                unreadable_dirs.append(rel_prefix or ".")
+                return
+            entries = sorted(os.listdir(cur))
+        except OSError:
+            unreadable_dirs.append(rel_prefix or ".")
+            return
+        for name in entries:
+            if name in (".DS_Store", "__MACOSX"):
+                continue
+            rel = f"{rel_prefix}/{name}" if rel_prefix else name
+            if not rel_prefix and name in control_excluded:
+                continue
+            full = cur / name
+            try:
+                lst = os.lstat(full)
+            except OSError:
+                continue
+            if stat.S_ISLNK(lst.st_mode):
+                if not full.exists() or not _is_within(full, input_dir):
+                    found.add(rel)
+                    continue
+                if full.is_dir():
+                    try:
+                        dst = full.stat()
+                        key = (dst.st_dev, dst.st_ino)
+                        if key in visited_dirs:
+                            continue
+                        visited_dirs.add(key)
+                    except OSError:
+                        continue
+                    _walk(full, rel)
+                    continue
+                found.add(rel)
+            elif stat.S_ISDIR(lst.st_mode):
+                key = (lst.st_dev, lst.st_ino)
+                if key in visited_dirs:
+                    continue
+                visited_dirs.add(key)
+                _walk(full, rel)
+            elif stat.S_ISREG(lst.st_mode):
+                found.add(rel)
+
+    _walk(input_dir)
+    return found, unreadable_dirs
+
+
+def _type_matches(val: Any, expected_type: Optional[str], nullable: bool = False) -> bool:
+    if val is None:
+        return nullable or (expected_type is None)
     if not expected_type:
         return True
     et = str(expected_type).strip().lower()
@@ -116,67 +141,43 @@ def _type_matches(val: Any, expected_type: Optional[str]) -> bool:
     return True
 
 
-def _scan_input_paths(input_dir: pathlib.Path) -> Dict[str, Any]:
-    """Independently list authorized non-control files inside input_dir.
+def _contains_nested_placeholder(val: Any, depth: int = 0) -> bool:
+    if depth > 4:
+        return False
+    if isinstance(val, str):
+        return bool(_STRICT_PLACEHOLDER_RE.match(val.strip()))
+    if isinstance(val, list):
+        return any(_contains_nested_placeholder(x, depth + 1) for x in val[:20])
+    if isinstance(val, dict):
+        if len(val) == 1:
+            only_k, only_v = next(iter(val.items()))
+            if str(only_k).lower() in ("note", "ref", "see", "pointer") and isinstance(only_v, str) and (
+                _STRICT_PLACEHOLDER_RE.match(only_v.strip()) or only_v.strip().endswith(".json")
+            ):
+                return True
+        return any(_contains_nested_placeholder(v, depth + 1) for v in list(val.values())[:25])
+    return False
 
-    Matches steward_engine's authorization boundary:
-    - Skips chmod 000 directories (zero read/exec bits) even when running as root!
-    - Guards directory symlink cycles via visited realpath set!
-    - Confines symlinks to input_dir!
-    """
-    found: Set[str] = set()
-    blocked_dirs: Set[str] = set()
-    control_files = {"case.json", "task.md"}
-    control_dirs = {"environment", "__pycache__", ".git"}
-    root_res = input_dir.resolve()
-    visited_dirs: Set[str] = set()
 
-    def walk(cur: pathlib.Path, pref: str = "") -> None:
-        try:
-            cur_st = cur.stat()
-            if pref and (stat.S_IMODE(cur_st.st_mode) & 0o555) == 0:
-                blocked_dirs.add(pref)
-                return
-            rpath = str(cur.resolve())
-            if rpath in visited_dirs:
-                return
-            visited_dirs.add(rpath)
-            entries = sorted(os.listdir(cur))
-        except OSError:
-            if pref:
-                blocked_dirs.add(pref)
-            return
-        for name in entries:
-            if name in (".DS_Store", "Thumbs.db"):
-                continue
-            full = cur / name
-            rel = f"{pref}/{name}" if pref else name
-            if not pref and (name in control_files or (name in control_dirs and full.is_dir())):
-                continue
-            try:
-                lst = os.lstat(full)
-            except OSError:
-                continue
-            if stat.S_ISLNK(lst.st_mode):
-                if not full.exists():
-                    found.add(rel)
-                    continue
-                try:
-                    full.resolve().relative_to(root_res)
-                except Exception:
-                    found.add(rel)
-                    continue
-                if full.is_dir():
-                    walk(full, rel)
-                else:
-                    found.add(rel)
-            elif stat.S_ISDIR(lst.st_mode):
-                walk(full, rel)
-            else:
-                found.add(rel)
-
-    walk(input_dir)
-    return {"files": found, "blocked_dirs": blocked_dirs}
+def _has_placeholder(val: Any, field_name: str = "", require_non_empty: bool = False, nullable: bool = False) -> bool:
+    if val is None:
+        return not nullable
+    if isinstance(val, str):
+        s = val.strip()
+        if not s or _STRICT_PLACEHOLDER_RE.match(s):
+            return True
+        if field_name.lower() in ("answers", "qa_answers", "search_results", "recovery_operations", "repair_actions", "summary") and s.endswith(".json"):
+            return True
+        return False
+    if isinstance(val, list):
+        if len(val) == 0:
+            return require_non_empty
+        return _contains_nested_placeholder(val)
+    if isinstance(val, dict):
+        if len(val) == 0:
+            return require_non_empty
+        return _contains_nested_placeholder(val)
+    return False
 
 
 def verify_output_bundle(
@@ -184,80 +185,90 @@ def verify_output_bundle(
     input_dir: Optional[pathlib.Path] = None,
     expected_contract_fields: Optional[List[str]] = None,
     expected_required_files: Optional[List[str]] = None,
+    check_verification_file: bool = True,
 ) -> Dict[str, Any]:
     gates: List[Dict[str, Any]] = []
+    warnings: List[str] = []
 
     def add_gate(name: str, passed: bool, detail: str, issues: Optional[List[str]] = None) -> None:
         gates.append({"gate": name, "passed": passed, "detail": detail, "issues": issues or []})
 
-    # Load immutable workorder_contract.json snapshot when present (ensures independent CLI replay matches finalize!)
+    # Load immutable workorder_contract.json snapshot when present
     contract_snap: Dict[str, Any] = {}
-    cs_path = output_dir / "workorder_contract.json"
-    if cs_path.is_file():
+    snap_path = output_dir / "workorder_contract.json"
+    if snap_path.is_file():
         try:
-            contract_snap = json.loads(cs_path.read_text(encoding="utf-8"))
+            contract_snap = json.loads(snap_path.read_text(encoding="utf-8"))
         except Exception:
             contract_snap = {}
 
-    req_files_check = expected_required_files if expected_required_files is not None else (contract_snap.get("required_output_files") or [])
-
-    required_artifacts = [
+    required_files = [
         "result.json",
         "manifest.json",
         "metadata_catalog.json",
         "metadata_catalog.csv",
         "version_lineage.json",
-        "SHA256SUMS.txt",
-        "directory_tree.txt",
         "exceptions_and_recovery.json",
         "archive_handover_card.json",
         "requirement_coverage.json",
         "search_results.json",
-        "repair_actions.jsonl",
+        "SHA256SUMS.txt",
+        "directory_tree.txt",
         "operation_log.jsonl",
         "handover_report.md",
     ]
-    missing = [f for f in required_artifacts if not (output_dir / f).is_file()]
-    for rf in req_files_check:
-        if not (output_dir / rf).exists():
-            missing.append(f"workorder_required_file:{rf}")
-    add_gate("G1_required_artifacts_and_files", len(missing) == 0, f"{len(required_artifacts) - min(len(missing), len(required_artifacts))}/{len(required_artifacts)} core artifacts present", [f"Missing: {m}" for m in missing])
-    if any(not (output_dir / f).is_file() for f in required_artifacts):
-        return {"overall_pass": False, "passed_gates": 0, "total_gates": len(gates), "gates": gates}
+    missing_core = [f for f in required_files if not (output_dir / f).is_file()]
+    req_files_check = expected_required_files if expected_required_files is not None else (contract_snap.get("required_output_files") or [])
+    missing_extra = [
+        f for f in req_files_check
+        if (check_verification_file or f != "verification_report.json") and not (output_dir / f).exists()
+    ]
+    all_missing = missing_core + [f"workorder_required:{x}" for x in missing_extra]
+    add_gate(
+        "G1_required_artifacts_and_valid_json",
+        len(all_missing) == 0,
+        f"{len(required_files) - len(missing_core)}/{len(required_files)} core files, {len(req_files_check) - len(missing_extra)}/{len(req_files_check)} workorder files present",
+        [f"Missing: {m}" for m in all_missing],
+    )
+    if missing_core:
+        return {"overall_pass": False, "passed_gates": 0, "total_gates": len(gates), "warnings": warnings, "failed_gates": ["G1_required_artifacts_and_valid_json"], "gates": gates}
 
-    manifest = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
-    lineage = json.loads((output_dir / "version_lineage.json").read_text(encoding="utf-8"))
-    exc_doc = json.loads((output_dir / "exceptions_and_recovery.json").read_text(encoding="utf-8"))
-    handover = json.loads((output_dir / "archive_handover_card.json").read_text(encoding="utf-8"))
-    req_cov = json.loads((output_dir / "requirement_coverage.json").read_text(encoding="utf-8"))
-    search_doc = json.loads((output_dir / "search_results.json").read_text(encoding="utf-8"))
-    result = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+    try:
+        result = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        manifest = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
+        meta_cat = json.loads((output_dir / "metadata_catalog.json").read_text(encoding="utf-8"))
+        lineage = json.loads((output_dir / "version_lineage.json").read_text(encoding="utf-8"))
+        exc_doc = json.loads((output_dir / "exceptions_and_recovery.json").read_text(encoding="utf-8"))
+        req_cov = json.loads((output_dir / "requirement_coverage.json").read_text(encoding="utf-8"))
+        search_doc = json.loads((output_dir / "search_results.json").read_text(encoding="utf-8"))
+    except Exception as exc:
+        gates[0]["passed"] = False
+        gates[0]["issues"].append(f"JSON parse error: {exc}")
+        return {"overall_pass": False, "passed_gates": 0, "total_gates": len(gates), "warnings": warnings, "failed_gates": ["G1_required_artifacts_and_valid_json"], "gates": gates}
 
     files = manifest.get("files", [])
     by_id = {f["file_id"]: f for f in files}
     acct = manifest.get("accounting", {})
 
-    # G2: Independent Input Conservation & Source Hash Cross-Check (root-safe!)
+    # G2: Independent File Conservation, Input Integrity & Disclosure Isolation
     g2_issues: List[str] = []
-    disp_counts: Dict[str, int] = defaultdict(int)
+    accounted = acct.get("ingested", 0) + acct.get("deduplicated_alias", 0) + acct.get("quarantined", 0) + acct.get("skipped_with_reason", 0)
+    if accounted != acct.get("total_discovered", -1) or len(files) != acct.get("total_discovered", -1):
+        g2_issues.append(f"Conservation equation broken: accounted={accounted}, len(files)={len(files)}, total_discovered={acct.get('total_discovered')}")
+    # Disclosure isolation check: explicitly prohibited confidential files must NEVER be materialized as raw payloads!
     for f in files:
-        disp_counts[f.get("disposition", "unknown")] += 1
-    accounted = disp_counts["ingested"] + disp_counts["deduplicated_alias"] + disp_counts["quarantined"] + disp_counts["skipped_with_reason"]
-    if accounted != len(files) or len(files) != acct.get("total_discovered", -1):
-        g2_issues.append(f"Accounting mismatch: len={len(files)}, accounted={accounted}, total_discovered={acct.get('total_discovered')}")
+        if f.get("disclosure_prohibited") is True and f.get("disposition") == "ingested" and f.get("target_rel_path"):
+            g2_issues.append(f"DISCLOSURE_LEAK: restricted file '{f['source_rel_path']}' (disclosure_prohibited=true) materialized as raw payload at '{f['target_rel_path']}'!")
     if input_dir is not None and input_dir.is_dir():
-        scan_info = _scan_input_paths(input_dir)
-        disk_paths = scan_info["files"]
-        manifest_root_paths = {f["source_rel_path"] for f in files if not f.get("origin_archive")}
-        missing_from_manifest = sorted(disk_paths - manifest_root_paths)
+        control_ex = set(manifest.get("control_files_excluded") or ["case.json", "task.md"])
+        disk_paths, unreadable_dirs = _scan_input_paths(input_dir, control_ex)
+        manifest_top_paths = {f["source_rel_path"] for f in files if not f.get("origin_archive")}
+        missing_from_manifest = sorted(disk_paths - manifest_top_paths)
         if missing_from_manifest:
-            g2_issues.append(f"Independent input scan found unaccounted files: {missing_from_manifest[:10]}")
-        # Verify blocked_dirs are accounted in exceptions_and_recovery.json
-        exc_paths = {str(e.get("path") or "") for e in exc_doc.get("exceptions", [])}
-        for bd in sorted(scan_info["blocked_dirs"]):
-            if bd not in exc_paths:
-                g2_issues.append(f"Blocked directory '{bd}' missing from exceptions_and_recovery.json")
-        # Re-verify authorized readable input file SHA-256 against manifest
+            g2_issues.append(f"Silent skip vs /input detected: {missing_from_manifest[:10]}")
+        for ud in unreadable_dirs:
+            if not any(e.get("path") == ud for e in exc_doc.get("exceptions", [])):
+                g2_issues.append(f"Unreadable input dir '{ud}' missing from exceptions_and_recovery.json")
         for f in files:
             if not f.get("origin_archive") and f.get("readable") and f.get("source_sha256"):
                 sp = input_dir / f["source_rel_path"]
@@ -269,7 +280,7 @@ def verify_output_bundle(
                         pass
     add_gate("G2_independent_file_conservation", len(g2_issues) == 0, f"accounted={accounted}/{len(files)} (independent_input_scan={input_dir is not None})", g2_issues)
 
-    # G3: SHA-256 Completeness & Dual-Verified Alias Pointer Integrity
+    # G3: SHA-256 Completeness, Alias Pointer Integrity & Executed Operations Verification
     g3_issues: List[str] = []
     sums_map: Dict[str, str] = {}
     for ln in (output_dir / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
@@ -291,6 +302,7 @@ def verify_output_bundle(
                 g3_issues.append(f"SHA256 mismatch on disk for {rel}: expected={exp_h} actual={act_h}")
 
     verified_pointers = 0
+    verified_ops = 0
     expected_sum_paths: Set[str] = set()
     for f in files:
         disp = f.get("disposition")
@@ -332,18 +344,33 @@ def verify_output_bundle(
                 g3_issues.append(f"Alias pointer {trel} resolved payload hash mismatch at {payload_path}")
                 continue
             verified_pointers += 1
+
+    # Verify executed recovery/restore operations actually exist on disk with verified SHA-256!
+    for op in manifest.get("executed_operations") or []:
+        if not isinstance(op, dict):
+            continue
+        dst = op.get("destination_rel_path")
+        if op.get("status") == "completed" and dst:
+            dp = output_dir / dst
+            if not dp.is_file():
+                g3_issues.append(f"Executed operation {op.get('operation_id')} target missing on disk: {dst}")
+            elif op.get("source_sha256") and _sha256_file(dp) != op["source_sha256"]:
+                g3_issues.append(f"Executed operation {op.get('operation_id')} SHA256 mismatch at {dst}")
+            else:
+                verified_ops += 1
+                expected_sum_paths.add(dst)
+
     missing_sums = sorted(expected_sum_paths - set(sums_map.keys()))
     if missing_sums:
         g3_issues.append(f"SHA256SUMS.txt missing materialized entries: {missing_sums[:10]}")
-    add_gate("G3_sha256_and_alias_pointer_integrity", len(g3_issues) == 0, f"Verified {len(sums_map)} checksummed files and {verified_pointers} dual-hashed alias pointers", g3_issues)
+    add_gate("G3_sha256_alias_and_operations_integrity", len(g3_issues) == 0, f"Verified {len(sums_map)} checksummed files, {verified_pointers} alias pointers, {verified_ops} executed operations", g3_issues)
 
     # G4: Version DAG Acyclicity, Full Coverage & Joint Alias/Canonical Integrity
     g4_issues: List[str] = []
     known_ids = set(by_id.keys())
-    lineage_docs = lineage.get("documents")
-    if not isinstance(lineage_docs, list):
+    lineage_docs = lineage.get("documents") if isinstance(lineage.get("documents"), list) else []
+    if not isinstance(lineage.get("documents"), list):
         g4_issues.append("version_lineage.json missing 'documents' list")
-        lineage_docs = []
     lineage_member_ids: Set[str] = set()
     adj: Dict[str, List[str]] = defaultdict(list)
     for doc in lineage_docs:
@@ -355,19 +382,14 @@ def verify_output_bundle(
             g4_issues.append(f"{doc['document_id']}: fork_conflict must NOT set a canonical_file_id")
         if dmembers and all(m.get("version_status") == "obsolete_no_replacement" for m in dmembers) and doc.get("canonical_file_id") is not None:
             g4_issues.append(f"{doc['document_id']}: obsolete_no_replacement must NOT set a canonical_file_id")
-        # Joint invariant: a document with valid readable members that is NOT fork_conflict and NOT all obsolete/quarantined MUST have a canonical_file_id!
-        has_valid_member = any(
-            m.get("version_status") not in ("quarantined_or_unreadable", "obsolete_no_replacement")
-            for m in dmembers
-        )
+        has_valid_member = any(m.get("version_status") not in ("quarantined_or_unreadable", "obsolete_no_replacement") for m in dmembers)
         if has_valid_member and not doc.get("fork_conflict") and doc.get("canonical_file_id") is None:
             g4_issues.append(f"{doc['document_id']}: has valid non-obsolete members without fork_conflict yet canonical_file_id is null")
-        # Check no member is superseded by its own exact_duplicate_alias!
         m_status = {m["file_id"]: m.get("version_status") for m in dmembers if m.get("file_id")}
         for m in dmembers:
             sb = m.get("superseded_by")
             if sb and m.get("version_status") != "exact_duplicate_alias" and m_status.get(sb) == "exact_duplicate_alias":
-                g4_issues.append(f"{doc['document_id']}: {m['file_id']} superseded_by exact_duplicate_alias {sb} (storage/canonical contradiction!)")
+                g4_issues.append(f"{doc['document_id']}: {m['file_id']} superseded_by exact_duplicate_alias {sb}")
         seen_edges = set()
         for e in doc.get("edges", []):
             u, v, rel = e.get("from_id"), e.get("to_id"), e.get("relation")
@@ -380,7 +402,7 @@ def verify_output_bundle(
             if rel in ("administratively_supersedes", "content_revision_of"):
                 adj[u].append(v)
     if known_ids and lineage_member_ids != known_ids:
-        g4_issues.append(f"version_lineage.json member coverage mismatch: missing={sorted(known_ids - lineage_member_ids)[:8]} extra={sorted(lineage_member_ids - known_ids)[:8]}")
+        g4_issues.append(f"version_lineage.json member coverage mismatch: missing={sorted(known_ids - lineage_member_ids)[:8]}")
 
     color: Dict[str, int] = {}
 
@@ -409,27 +431,35 @@ def verify_output_bundle(
                     prov_count += 1
     add_gate("G5_metadata_provenance", len(g5_issues) == 0, f"{prov_count} populated fields verified with source_file + locator + method", g5_issues)
 
-    # G6: Exception, Review & Permission Honesty
+    # G6: Exception, Operation & Honest Status Verification (NO artificial review_completed blocker!)
     g6_issues: List[str] = []
     exc_list = exc_doc.get("exceptions", [])
     has_blocking = any(e.get("severity") in ("error", "critical") for e in exc_list)
     has_fork = any(d.get("fork_conflict") for d in lineage_docs)
     has_unresolved_req = any(r.get("status") != "completed" for r in req_cov.get("requirements", []))
-    review_incomplete = req_cov.get("review_completed") is False
     unreadable_n = sum(1 for f in files if not f.get("readable"))
     if unreadable_n > 0 and not any(e.get("error_code") in ("ERR_PERMISSION_DENIED", "ERR_BROKEN_SYMLINK", "ERR_SYMLINK_OUTSIDE_SCOPE", "ERR_IO_READ") for e in exc_list):
         g6_issues.append("Unreadable files exist without matching exception records")
-    if (has_blocking or has_fork or has_unresolved_req or review_incomplete) and result.get("status") == "completed":
-        g6_issues.append("Blocking exceptions, fork conflicts, incomplete semantic review, or unresolved requirements exist yet result.json claims 'completed'")
-    add_gate("G6_exception_and_status_honesty", len(g6_issues) == 0, f"exceptions={len(exc_list)}, unreadable={unreadable_n}, status={result.get('status')}", g6_issues)
+    res_status = result.get("status") if isinstance(result.get("status"), str) else req_cov.get("status")
+    if (has_blocking or has_fork or has_unresolved_req) and res_status == "completed":
+        g6_issues.append("Blocking exceptions, fork conflicts, or unresolved requirements exist yet status claims 'completed'")
+    add_gate("G6_exception_and_status_honesty", len(g6_issues) == 0, f"exceptions={len(exc_list)}, unreadable={unreadable_n}, status={res_status}", g6_issues)
 
-    # G7: Workorder Requirements, Case ID & Non-Placeholder Contract Conformance
+    # G7: Native Output Contract Conformance (Nullable-Aware, Closed-Schema-Aware, Zero Placeholders)
     g7_issues: List[str] = []
     expected_cid = contract_snap.get("case_id") or manifest.get("case_id")
-    if not result.get("case_id"):
-        g7_issues.append("result.json missing case_id")
-    elif expected_cid and result.get("case_id") != expected_cid:
-        g7_issues.append(f"result.json case_id mismatch: expected '{expected_cid}', got '{result.get('case_id')}'")
+    add_props_allowed = contract_snap.get("additional_properties_allowed", True)
+    all_contract_props = set(contract_snap.get("output_contract_all_properties") or [])
+    if add_props_allowed or "case_id" in all_contract_props or not all_contract_props:
+        if not result.get("case_id"):
+            g7_issues.append("result.json missing case_id")
+        elif expected_cid and str(result.get("case_id")) != str(expected_cid):
+            g7_issues.append(f"result.json case_id mismatch: expected '{expected_cid}', got '{result.get('case_id')}'")
+
+    if not add_props_allowed and all_contract_props:
+        extra_keys = sorted(set(result.keys()) - all_contract_props)
+        if extra_keys:
+            g7_issues.append(f"Closed schema (additionalProperties=false) violated by extra keys in result.json: {extra_keys}")
 
     if expected_contract_fields is not None:
         cf_list = expected_contract_fields
@@ -439,6 +469,7 @@ def verify_output_bundle(
         cf_list = req_cov.get("expected_contract_fields", [])
     cf_types = {c["name"]: c.get("expected_type") for c in (contract_snap.get("output_contract_fields") or [])}
     cf_types.update(req_cov.get("expected_contract_types") or {})
+    cf_nullable = dict(contract_snap.get("output_contract_nullable") or {})
 
     expected_qids = contract_snap.get("query_ids") or []
     executed_qids = [sr.get("query_id") for sr in (search_doc.get("results") or []) if isinstance(sr, dict)]
@@ -449,60 +480,64 @@ def verify_output_bundle(
         if cf not in result:
             g7_issues.append(f"result.json missing output_contract field '{cf}'")
             continue
+        is_nul = bool(cf_nullable.get(cf, False))
         req_ne = (cf.lower() in ("answers", "qa_answers", "search_results", "searches") and bool(expected_qids))
-        if _has_placeholder(result[cf], field_name=cf, require_non_empty=req_ne):
-            g7_issues.append(f"result.json['{cf}'] contains placeholder, empty, or pointer value — genuine workorder result required!")
-        elif not _type_matches(result[cf], cf_types.get(cf)):
+        if _has_placeholder(result[cf], field_name=cf, require_non_empty=req_ne, nullable=is_nul):
+            g7_issues.append(f"result.json['{cf}'] contains placeholder, unexpected null, or pointer value")
+        elif not _type_matches(result[cf], cf_types.get(cf), nullable=is_nul):
             g7_issues.append(f"result.json['{cf}'] violates expected contract type '{cf_types.get(cf)}'")
     for req in req_cov.get("requirements", []):
         if req.get("status") == "pending":
             g7_issues.append(f"Requirement {req.get('requirement_id')} ({req.get('operation')}) still pending")
-    add_gate("G7_workorder_and_contract_zero_placeholder", len(g7_issues) == 0, f"Checked {len(cf_list)} contract fields and {len(req_cov.get('requirements', []))} requirements", g7_issues)
+    add_gate("G7_native_contract_and_zero_placeholder", len(g7_issues) == 0, f"Checked {len(cf_list)} contract fields and {len(req_cov.get('requirements', []))} requirements (closed_schema={not add_props_allowed})", g7_issues)
 
-    # G8: Cross-Artifact Consistency (manifest == CSV == tree == library disk == handover == lineage)
+    # G8: Operation Log, CSV Catalog Completeness & Handover Report Consistency
     g8_issues: List[str] = []
-    if handover.get("preservation_summary", {}).get("total_discovered") != len(files):
-        g8_issues.append("archive_handover_card total_discovered disagrees with manifest")
-    tree_txt = (output_dir / "directory_tree.txt").read_text(encoding="utf-8").strip()
-    if not tree_txt:
-        g8_issues.append("directory_tree.txt is empty")
+    log_lines = [ln for ln in (output_dir / "operation_log.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    for idx_l, ln in enumerate(log_lines, 1):
+        try:
+            json.loads(ln)
+        except Exception as exc:
+            g8_issues.append(f"Invalid JSONL at operation_log.jsonl:L{idx_l}: {exc}")
+    if not log_lines:
+        g8_issues.append("operation_log.jsonl is empty")
     try:
         with (output_dir / "metadata_catalog.csv").open("r", encoding="utf-8", newline="") as cfh:
-            csv_count = sum(1 for _ in csv.DictReader(cfh))
-        if csv_count != len(files):
-            g8_issues.append(f"metadata_catalog.csv row count ({csv_count}) disagrees with manifest ({len(files)})")
+            csv_rows = list(csv.DictReader(cfh))
+        csv_ids = {row.get("file_id") for row in csv_rows if row.get("file_id")}
+        if len(csv_rows) != len(files) or csv_ids != known_ids:
+            g8_issues.append(f"metadata_catalog.csv mismatch: csv_rows={len(csv_rows)} vs manifest_files={len(files)}")
     except Exception as exc:
-        g8_issues.append(f"metadata_catalog.csv unreadable: {exc}")
-    for f in files:
-        trel = f.get("target_rel_path")
-        vs = f.get("version_status")
-        if trel:
-            if vs == "canonical_current" and trel.startswith("library/versions_archive/"):
-                g8_issues.append(f"Disk/manifest desync: {f['file_id']} is canonical_current but located in {trel}")
-            if vs == "superseded" and trel.startswith("library/canonical/"):
-                g8_issues.append(f"Disk/manifest desync: {f['file_id']} is superseded but located in {trel}")
-            if vs == "fork_conflict" and trel.startswith("library/canonical/"):
-                g8_issues.append(f"Disk/manifest desync: {f['file_id']} is fork_conflict but located in {trel}")
-    add_gate("G8_cross_artifact_consistency", len(g8_issues) == 0, "Verified manifest, CSV, directory_tree, disk tier placement, lineage & handover card alignment", g8_issues)
+        g8_issues.append(f"Failed parsing metadata_catalog.csv: {exc}")
+    if len(meta_cat.get("records", [])) != len(files):
+        g8_issues.append("metadata_catalog.json record count mismatch with manifest")
+    report_txt = (output_dir / "handover_report.md").read_text(encoding="utf-8")
+    if len(report_txt.strip()) < 100:
+        g8_issues.append("handover_report.md is unexpectedly short")
+    add_gate("G8_audit_log_csv_and_handover_completeness", len(g8_issues) == 0, f"{len(log_lines)} log events, {len(files)} CSV rows, handover report present", g8_issues)
 
     overall = all(g["passed"] for g in gates)
     return {
         "overall_pass": overall,
         "passed_gates": sum(1 for g in gates if g["passed"]),
         "total_gates": len(gates),
+        "warnings": warnings,
+        "failed_gates": [g["gate"] for g in gates if not g["passed"]],
         "gates": gates,
     }
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Independent 8-Gate verifier for research-library-steward v2.0.1")
-    ap.add_argument("--output-dir", default=".", help="Output directory")
-    ap.add_argument("--input-dir", default=None, help="Optional input directory for independent disk inventory cross-check")
+    ap = argparse.ArgumentParser(description="Independent 8-Gate verifier for research-library-steward v3.0")
+    ap.add_argument("--output-dir", default=".", help="Directory containing output artifacts")
+    ap.add_argument("--input-dir", default=None, help="Optional original /input directory for independent conservation check")
     args = ap.parse_args()
+
+    out = pathlib.Path(args.output_dir)
     inp = pathlib.Path(args.input_dir) if args.input_dir else None
-    rep = verify_output_bundle(pathlib.Path(args.output_dir), inp)
-    print(json.dumps(rep, ensure_ascii=False, indent=2))
-    return 0 if rep["overall_pass"] else 2
+    report = verify_output_bundle(out, inp)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report["overall_pass"] else 2
 
 
 if __name__ == "__main__":

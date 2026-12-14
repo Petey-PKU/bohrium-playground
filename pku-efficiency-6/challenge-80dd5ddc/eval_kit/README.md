@@ -1,14 +1,14 @@
-# Self-Contained Synthetic Evaluation Kit (`eval_kit/`) — Challenge 2
+# Self-Contained Offline Evaluation Kit (`eval_kit/`, v3.0)
 
-> **Notice**: All fixtures in `eval_kit/` are synthetic local verification cases used to validate QA invariants, all 5 support statuses, 10 negative controls (`B01–B10`), and programmatically computed retrieval/verification ablation metrics. They do NOT contain hidden official test cases or prepared formal answers.
+> **Notice**: All fixtures in `eval_kit/` are synthetic local verification cases used to validate QA invariants, all 5 support statuses, 20 regressions & negative controls (`B01–B20`), and programmatically computed retrieval/verification ablation metrics. They do NOT contain hidden official test cases or prepared formal answers.
 
-## Included Files
-- `build_fixture.py` — Generates temporary multi-version synthetic research KB (multi-page PDF, XLSX with blank row gap jumping to row 20, misleading `FINAL_v3` + newer mtime trap, CSV alias table, partial-order fork conflict memos, `chmod 000` restricted file, colliding `Q1` across `questions` + `searches`, Chinese cross-lingual alias query).
-- `expected_invariants.json` — Pass criteria for `B01–B10` negative controls and all 5 support statuses.
-- `evaluate.py` — Runs full Stage 1 -> `evidence_id` Stage 3 -> independent `replay_qa.py`, executes ALL 10 negative controls (`B01–B10`), verifies 3-run deterministic reproducibility, and computes real retrieval/citation/version/abstention ablation metrics directly from output artifacts.
-- `scoring_guide.md` — Reusable 16-rubric QA audit checklist.
+## Contents
+- `build_fixture.py` — Pure-text generator creating a multi-version, multi-format synthetic knowledge base (Markdown, real multi-page PDF, sparse XLSX with `<row r="20">`, fork-conflict memos, `chmod 000` restricted file, bilingual alias table).
+- `expected_invariants.json` — Pass criteria for `B01–B20` regressions and all 5 support statuses.
+- `scoring_guide.md` — Mapping of verification checks to the competition evaluation dimensions.
+- `evaluate.py` — Runs the 2-command `kb_index_and_retrieve.py` -> `verify_and_finalize_qa.py` -> independent `replay_qa.py` pipeline, executes all 20 regressions (`B01–B20`), verifies 3-run clean-directory determinism, and computes metrics dynamically from output artifacts.
 
-## Run
+## Run Locally
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 eval_kit/evaluate.py
 ```
