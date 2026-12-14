@@ -1,40 +1,25 @@
-# `research-library-steward` (v3.0)
+# Research Library Steward · v5.0
 
-Workorder-driven Agent Skill for scientific research file library auditing, content-hash deduplication, evidence-backed administrative version resolution, executable file recovery, provenance-tagged metadata cataloging, native `output_contract` delivery, and independent 8-gate replay verification.
+Prepare a research handover in which another person can trace an archived file, a recovered path or a catalog field back to the supplied materials.
 
-## Features (v3.0)
-- **Zero mandatory dependencies**: Runs offline on Python 3.9+ standard library; auto-detects container PDF/OCR/Office accelerators (`fitz`, `pypdf`, `pdftotext`, `pdftoppm + tesseract`) under a bounded 120s OCR budget, with recoverable PDF extraction and built-in OOXML XML parsing.
-- **Native `output_contract` first**: Honors arbitrary case schemas (required fields, nullable types, custom `summary`/`answers`/`recovery_operations`/`verification`, and closed `additionalProperties: false` contracts) without proprietary key deadlocks.
-- **Executable recovery & exact path delivery**: Executes requested `operations[]` (`restore`/`copy`/`place`) and `custom_target_paths` to exact safe output-relative paths (preserving spaces and original casing) with source/destination SHA-256 verification, without wiping user-created artifacts.
-- **Evidence-backed identity & intent-aware search**: Keeps template-sharing independent reports separate (moderate text similarity surfaced as candidates + `separate_documents` control); forwards current-version queries referencing obsolete filenames so `canonical_current` ranks first.
-- **Permission & disclosure hygiene**: Preserves `0600` POSIX modes, detects `chmod 000` even under root, enforces `/input` symlink confinement, and withholds `disclosure_prohibited` raw payloads from public library and metadata outputs.
+## Local setup
 
-## Streamlined 2-Command Quickstart
-```bash
-# Command 1: Read-only audit, identity analysis & safe early checkpoint
-python3 scripts/steward_engine.py --input /input --work /app/work --output /app/output
+Use Python 3.9+ on a POSIX filesystem. Keep this package together. The scripts, templates and synthetic tests are included as source. No installation, network, external account or model key is required. Run the [example](examples/minimal_example.md) from this directory. For the complete local test suite run `python3 -B eval_kit/evaluate.py`. It creates disposable fixtures, including links and permission cases.
 
-# (Optional) Write /app/work/reviewed_decisions.json with operations, version_decisions,
-# custom_target_paths, metadata_decisions, or native contract_field_values.
+For a real case follow [SKILL.md](SKILL.md). On Harbor the skill root is `/skills/weekly-skill`. Elsewhere substitute its local path. Supply a read-only input directory with `case.json`, `task.md` and materials. Use fresh, private, separate work and output directories. Keep logs, caches and binaries outside the installed skill. Use one writer. When controls or materials change, preserve prior outputs and start a fresh run.
 
-# Command 2: Execute operations, materialize atomically, project native result.json & verify
-python3 scripts/finalize_and_verify.py --work /app/work --output /app/output
-```
+The standard library handles text, CSV, Office XML, archive inventory and simple PDF streams. Where already available, the tools try Poppler, PyMuPDF, pypdf or PyPDF2 for PDF text, Tesseract for OCR and LibreOffice or librsvg for rendered previews. These optional host tools are neither bundled nor required by the example. Use trusted, isolated readers. Report gaps if tools are absent or extraction is partial. Do not infer results from filenames or cached formulae alone.
 
-Independent third-party replay:
-```bash
-python3 /app/output/replay_verify.py --output-dir /app/output --input-dir /input
-```
+## Working files and deliverables
 
-## Self-Contained Offline Evaluation (`eval_kit/`, A01–A20)
-Run all 20 negative controls & real-workorder regressions (`A01–A20`), 8/8 gates, 3-run clean-directory determinism, and computed ablation:
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 eval_kit/evaluate.py
-```
+1. `scripts/inspect_library.py` builds the six-dimension inventory, a bounded `library_brief.md`, `library_audit.json` and a reviewable `plan_draft.json` in work. The manifest and readable-source checksum list go to output. Explicit source paths and some grouped destinations can seed the draft. Review all proposals, especially prose, aliases and owner-only retention.
+2. `scripts/lib_ops.py apply-plan` uses your approved [operation plan](templates/ops_plan_template.json). It writes the actual files and pointers, `metadata_catalog.csv`, `library_manifest.json`, `operations_log.json` and `search_results.json`. Reconcile exact destinations and collision paths. For archive checks, restoration, metadata changes and alternatives see [operation recipes](references/exception_and_recovery_playbook.md).
+3. Author `result.json` and `handover_report.md` with the source-to-output mapping, evidence for current and historical versions, findings, changes and recovery needs. `scripts/audit_output.py` checks these against input evidence and operation records, produces `audit_report.json` and seals the directory.
 
-## Directory Layout
-- `SKILL.md` — Concise 2-command agent workflow contract
-- `scripts/` — `steward_engine.py`, `finalize_and_verify.py`, `replay_verify.py`, `workorder.py`, `library_identity.py`, `lib_common.py`
-- `templates/` & `schemas/` — `directory_template.yaml`, `metadata_mapping.json`, `result_schema.json`
-- `references/` & `examples/` — `directory_and_version_spec.md`, `exception_recovery_playbook.md`, `minimal_example.md`
-- `eval_kit/` — Synthetic fixture generator, invariants, scoring guide, and `A01–A20` evaluator
+## Acceptance and recovery
+
+Check every requested field, destination, search and exception against both controls. Save a partial native result early. Keep any additional audit fields outside closed contracts. A verifier failure leaves the author's result intact. Inspect the named audit findings, correct the underlying artifacts, verify again and keep any unresolved limitations explicit.
+
+Run the exported `replay_verify.py` with both input and output roots after the last edit. Keep a trusted copy of its digest separately. Replay checks sealed bytes and modes. Review scientific meaning, remaining access restrictions, completeness of prose-only requests and rendered pages manually. The file-level access filter and a limited check for literal protected identifiers in answers and reports cannot guarantee redaction of arbitrary free text or figures.
+
+See the [evidence dictionary and limits](references/6dim_audit_and_version_rules.md) and the [manifest schema](templates/manifest_6dim_schema.json).

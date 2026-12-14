@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Research library manifest v5.0",
+  "description": "Core inventory with optional extensions for approved placements, catalog edits or repairs.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "generated_at",
+    "case_id",
+    "input_root",
+    "root_mode",
+    "control_sha256",
+    "total_files_discovered",
+    "readable_files",
+    "fully_extracted_files",
+    "unreadable_or_failed_files",
+    "dimensions"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "5.0"
+    },
+    "generated_at": { "type": "string" },
+    "case_id": {
+      "type": [
+        "string",
+        "number"
+      ]
+    },
+    "input_root": { "type": "string" },
+    "root_mode": {
+      "type": "string",
+      "pattern": "^[0-7]{4}$"
+    },
+    "control_sha256": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^[a-f0-9]{64}$"
+      }
+    },
+    "total_files_discovered": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "readable_files": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "fully_extracted_files": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unreadable_or_failed_files": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "dimensions": {
+      "type": "object",
+      "required": [
+        "1_file_types",
+        "2_metadata_fields",
+        "3_directory_hierarchy",
+        "4_duplicate_files",
+        "5_version_diffs",
+        "6_permissions_and_provenance"
+      ],
+      "properties": {
+        "1_file_types": {
+          "type": "object",
+          "required": [
+            "counts_by_extension",
+            "magic_mismatches"
+          ],
+          "properties": {
+            "counts_by_extension": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "magic_mismatches": {
+              "type": "array",
+              "items": { "type": "object" }
+            }
+          }
+        },
+        "2_metadata_fields": {
+          "type": "object",
+          "required": [
+            "files",
+            "companion_tables_detected"
+          ],
+          "properties": {
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "doc_id",
+                  "rel_path",
+                  "sha256",
+                  "size_bytes",
+                  "mtime_iso",
+                  "extraction_status",
+                  "extract_method",
+                  "coverage",
+                  "disclosure_prohibited",
+                  "fields"
+                ],
+                "properties": {
+                  "doc_id": { "type": "string" },
+                  "rel_path": { "type": "string" },
+                  "sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "size_bytes": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "mtime_iso": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "extraction_status": { "type": "string" },
+                  "extract_method": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "coverage": { "type": "object" },
+                  "disclosure_prohibited": { "type": "boolean" },
+                  "fields": { "type": "object" }
+                }
+              }
+            },
+            "companion_tables_detected": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "3_directory_hierarchy": {
+          "type": "object",
+          "required": [
+            "directories",
+            "files_by_directory"
+          ],
+          "properties": {
+            "directories": {
+              "type": "array",
+              "items": { "type": "object" }
+            },
+            "files_by_directory": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        },
+        "4_duplicate_files": {
+          "type": "object",
+          "required": [
+            "exact_sha256_groups",
+            "normalized_text_candidates"
+          ],
+          "properties": {
+            "exact_sha256_groups": { "type": "array" },
+            "normalized_text_candidates": { "type": "array" }
+          }
+        },
+        "5_version_diffs": {
+          "type": "object",
+          "required": [
+            "version_authority",
+            "candidate_families",
+            "pairwise_diffs",
+            "admin_version_notes_detected"
+          ],
+          "properties": {
+            "version_authority": { "type": "object" },
+            "candidate_families": {
+              "type": "array",
+              "items": { "type": "object" }
+            },
+            "pairwise_diffs": {
+              "type": "array",
+              "items": { "type": "object" }
+            },
+            "admin_version_notes_detected": { "type": "array" }
+          }
+        },
+        "6_permissions_and_provenance": {
+          "type": "object",
+          "required": [
+            "file_permissions",
+            "exceptions_and_recovery"
+          ],
+          "properties": {
+            "file_permissions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "rel_path",
+                  "mode_octal",
+                  "owner_read_bit",
+                  "effective_readable",
+                  "owner_only_mode",
+                  "is_symlink",
+                  "symlink_target",
+                  "disclosure_prohibited",
+                  "restricted_sensitivity",
+                  "unreadable_reason"
+                ],
+                "properties": {
+                  "rel_path": { "type": "string" },
+                  "mode_octal": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[0-7]{4}$"
+                  },
+                  "owner_read_bit": { "type": "boolean" },
+                  "effective_readable": { "type": "boolean" },
+                  "owner_only_mode": { "type": "boolean" },
+                  "is_symlink": { "type": "boolean" },
+                  "symlink_target": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "disclosure_prohibited": { "type": "boolean" },
+                  "restricted_sensitivity": { "type": "boolean" },
+                  "unreadable_reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            },
+            "exceptions_and_recovery": {
+              "type": "array",
+              "items": { "type": "object" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

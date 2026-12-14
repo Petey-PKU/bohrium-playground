@@ -1,0 +1,20 @@
+[
+  {
+    "question_id":"Q1",
+    "pointer":"/responses/Q1",
+    "support_status":"supported",
+    "citations":[
+      {"file_path":"new.md","locator":"L2","verbatim_quote":"limit: 5 ms","citation_role":"primary_evidence"},
+      {"file_path":"old.md","locator":"L2","verbatim_quote":"limit: 7 ms","citation_role":"historical_comparison"},
+      {"file_path":"admin.md","locator":"L1","verbatim_quote":"new.md supersedes old.md","citation_role":"administrative"}
+    ]
+  },
+  {
+    "question_id":"Q2",
+    "pointer":"/responses/Q2",
+    "support_status":"insufficient_or_absent",
+    "missing_evidence":"An approved humidity limit",
+    "searched_scope":["new.md","old.md","admin.md"],
+    "citations":[]
+  }
+]

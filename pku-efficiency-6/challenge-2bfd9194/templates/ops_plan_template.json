@@ -1,0 +1,14 @@
+{
+  "operations": [
+    {"op":"restore","src":"new.md","dst":"active/new.md","on_collision":"error"},
+    {"op":"copy","src":"old.md","dst":"history/old.md"},
+    {"op":"alias","src":"mirror.md","canonical":"active/new.md","dst":"links/mirror.json"},
+    {"op":"copy","src":"admin.md","dst":"records/admin.md"}
+  ],
+  "version_decisions": [
+    {"canonical":"new.md","supersedes":["old.md"],"evidence":"admin.md[L1]"}
+  ],
+  "metadata_overrides": {
+    "new.md": {"version_marker":{"value":"v2","source_file":"new.md","source_locator":"L1"}}
+  }
+}

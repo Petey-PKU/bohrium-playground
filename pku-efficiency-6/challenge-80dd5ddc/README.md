@@ -1,39 +1,26 @@
-# `research-kb-grounded-qa` (v3.0)
+# Research KB Grounded QA · v5.0
 
-Deterministic-first Agent Skill for multi-file, multi-version scientific knowledge base auditing, coordinate-preserving `evidence_id` indexing, deduplicated 5-pool alias-forwarding retrieval, programmatic verbatim citation assembly, native `output_contract` delivery, and honest 5-tier uncertainty/abstention.
+Answer questions over mixed research files with a separate evidence trail for each claim. A reader can locate the version, inspect an exact quote and tell which parts of an answer remain unknown.
 
-## Features (v3.0)
-- **Zero mandatory dependencies**: Runs offline on Python 3.9+ standard library; auto-detects container PDF/OCR/Office tools (`fitz`, `pypdf`, `pdftotext`, `pdftoppm + tesseract`) under a bounded 120s OCR budget, with recoverable PDF extraction and built-in OOXML XML parsing (real XLSX `<row r>` & sparse columns, CSV physical line ranges).
-- **Native `output_contract` first**: Honors arbitrary case schemas (`summary: string`, `responses: object`, `verification: object`, nullable fields, and closed `additionalProperties: false` schemas) via `contract_field_values` or `native_result`, with zero protected-key deadlocks.
-- **Compact deduplicated dossier & shorthand drafts**: Prints every retrieved `evidence_id` once in a deduplicated Evidence Bank (~35–50% smaller context); accepts shorthand `evidence: ["E0012"]`, `{"id": "E0008", "role": "historical"}`, ID-keyed answer dicts, or full atomic `claims[]`, auto-generating missing `claim_id` and resolving authoritative coordinates, hashes, and verbatim quotes programmatically.
-- **Principled verification (hard blockers vs advisory warnings)**: Hard gates enforce verbatim back-links, exact coordinates, SHA-256 integrity, disclosure isolation, superseded-as-primary hygiene, 5-tier status honesty, and native contract conformance — while heuristic quantity/unit checks and historical phrasing variations emit actionable `warnings[]` instead of falsely blocking valid cross-version comparisons or table-header units.
-- **Decoupled alias routing & disclosure isolation**: Alias forwarding improves cross-lingual/renamed-file recall without suppressing `low_evidence` abstention alerts; `authorized_for_disclosure=false` files never expose raw text in `evidence_index.json` or CSV outputs.
+## Local setup
 
-## Streamlined 2-Command Quickstart
-```bash
-# Command 1: Read-only audit, evidence_id coordinate index & deduplicated 5-pool retrieval
-python3 scripts/kb_index_and_retrieve.py --input /input --work /app/work --output /app/output
+Use Python 3.9+ on a POSIX filesystem. Keep this package together. The scripts, templates and synthetic tests are included as source. No installation, network, external account or model key is required. Run the [example](examples/minimal_example.md) from this directory. For the complete local test suite run `python3 -B eval_kit/evaluate.py`. It creates disposable fixtures, including links and permission cases.
 
-# Write /app/work/grounded_answers.json citing evidence_id (shorthand or full claims[])
+For a real case follow [SKILL.md](SKILL.md). On Harbor the skill root is `/skills/weekly-skill`. Elsewhere substitute its local path. Supply a read-only input directory with `case.json`, `task.md` and materials. Use fresh, private, separate work and output directories. Keep logs, caches and binaries outside the installed skill. Use one writer. When controls or materials change, preserve prior outputs and start a fresh run.
 
-# Command 2: Resolve citations, project native result.json & run integrated 8-gate verification
-python3 scripts/verify_and_finalize_qa.py --work /app/work --output /app/output
-```
+The standard library handles text, CSV, Office XML, archive inventory and simple PDF streams. Where already available, the tools try Poppler, PyMuPDF, pypdf or PyPDF2 for PDF text, Tesseract for OCR and LibreOffice or librsvg for rendered previews. These optional host tools are neither bundled nor required by the example. Use trusted, isolated readers. Report gaps if tools are absent or extraction is partial. Do not infer results from filenames or cached formulae alone.
 
-Independent third-party replay:
-```bash
-python3 /app/output/replay_qa.py --output-dir /app/output --input-dir /input
-```
+## Working files and deliverables
 
-## Self-Contained Offline Evaluation (`eval_kit/`, B01–B20)
-Run all 20 negative controls & real-workorder regressions (`B01–B20`), all 5 support statuses, 8/8 gates, 3-run clean-directory determinism, and computed ablation:
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 eval_kit/evaluate.py
-```
+1. `scripts/index_corpus.py` builds `library_manifest.json`, `kb_index.json`, `INPUT_SHA256SUMS.txt` and `operations_log.json` in output. Read the bounded `corpus_brief.md` and ranked `retrieval.json` in work. Review both controls for questions missed by the parser.
+2. Use `scripts/search_kb.py` to search by version, inspect units and assemble one or many citations. Check surrounding context, table headers and contradiction evidence. Execute requested repairs and read back the repaired paths. See [commands, coordinates and abstention](references/citation_and_abstention_spec.md).
+3. Author `result.json` and `qa_report.md`. Bind claims to their evidence, name missing evidence and distinguish conflicting values, absence and inaccessible sources. For closed answer types adapt [evidence_map.json content](templates/citation_and_abstention_guide.json) using exact JSON pointers. The original IDs and types must survive.
+4. `scripts/verify_qa.py` checks contract shape, question coverage, literal spans, roles, search receipts, repairs and the rebuilt index. Inspect `citation_audit.json` for the evidence ledger and advisories.
 
-## Directory Layout
-- `SKILL.md` — Concise 2-command agent workflow contract
-- `scripts/` — `kb_index_and_retrieve.py`, `verify_and_finalize_qa.py`, `replay_qa.py`, `kb_common.py`
-- `templates/` & `schemas/` — `qa_answer_template.json`, `retrieval_config.json`, `qa_result_schema.json`
-- `references/` & `examples/` — `citation_and_abstention_spec.md`, `exception_recovery_playbook.md`, `minimal_example.md`
-- `eval_kit/` — Synthetic fixture generator, invariants, scoring guide, and `B01–B20` evaluator
+## Acceptance and recovery
+
+Check every requested field, destination, search and exception against both controls. Save a partial native result early. Keep any additional audit fields outside closed contracts. A verifier failure leaves the author's result intact. Inspect the named audit findings, correct the underlying artifacts, verify again and keep any unresolved limitations explicit.
+
+Run the exported `replay_verify.py` with both input and output roots after the last edit. Keep a trusted copy of its digest separately. Replay checks sealed bytes and modes. Review scientific meaning, remaining access restrictions, completeness of prose-only requests and rendered pages manually. The file-level access filter and a limited check for literal protected identifiers in answers and reports cannot guarantee redaction of arbitrary free text or figures.
+
+See the [evidence dictionary and limits](references/6dim_audit_and_version_rules.md) and the [manifest schema](templates/manifest_6dim_schema.json).

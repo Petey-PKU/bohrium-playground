@@ -1,101 +1,41 @@
-# Minimal End-to-End Example (Illustrative Only — Not a Formal Test Case Output)
+# Local example · closed answers with separate evidence
 
-This synthetic illustrative walkthrough demonstrates a complete 2-command execution with shorthand `evidence_id` citations, cross-version comparison, CSV table-header units, honest abstention, and native `output_contract` projection.
+Run in one POSIX shell from the package root. All inputs and results are illustrative. The two string answers must stay inside the native closed object. Their citations and search scope go into a sidecar.
 
-## 1. Illustrative Input Directory (`/tmp/demo_qa_in`)
-```text
-/tmp/demo_qa_in/
-├── case.json
-├── task.md
-├── admin_notes.md
-├── lab/orion_v1.md              # Exposure time is 20 ms
-├── lab/orion_v2.md              # Exposure time is 30 ms (supersedes v1)
-└── table.csv                    # region,exposure (ms) -> East,21
-```
-
-**`case.json` (illustrative):**
-```json
+```sh
+set -eu
+d=$(mktemp -d)
+mkdir "$d/input" "$d/work" "$d/output"
+cat > "$d/input/case.json" <<'JSON'
 {
-  "case_id": "demo-qa-001",
-  "questions": [
-    {"id": "Q1", "question": "How did exposure time change from v1 to v2?"},
-    {"id": "Q2", "question": "What is the East region exposure in table.csv?"},
-    {"id": "Q3", "question": "What is the ambient humidity?"}
-  ],
-  "output_contract": {
-    "required": ["case_id", "summary", "responses", "verification"],
-    "properties": {
-      "case_id": {"type": "string"},
-      "summary": {"type": "string"},
-      "responses": {"type": "object"},
-      "verification": {"type": "object"}
-    }
+  "case_id":7,
+  "questions":{"Q1":"What is the current limit and how did it change?","Q2":"What humidity limit was approved?"},
+  "output_contract":{
+    "type":"object","required":["case_id","status","responses"],"additionalProperties":false,
+    "properties":{"case_id":{"type":"integer"},"status":{"type":"string"},
+      "responses":{"type":"object","required":["Q1","Q2"],"additionalProperties":{"type":"string"}}}
   }
 }
+JSON
+printf '%s\n' 'Answer both questions and document your evidence separately.' > "$d/input/task.md"
+printf '%s\n' 'Version: v2' 'limit: 5 ms' > "$d/input/new.md"
+printf '%s\n' 'Version: v1' 'limit: 7 ms' > "$d/input/old.md"
+printf '%s\n' 'new.md supersedes old.md.' > "$d/input/admin.md"
+python3 -B scripts/index_corpus.py --input "$d/input" --work "$d/work" --output "$d/output"
+cat "$d/work/corpus_brief.md"
+python3 -B scripts/search_kb.py search --index "$d/output/kb_index.json" --query 'limit' --version canonical --log-dir "$d/output"
+python3 -B scripts/search_kb.py cite --index "$d/output/kb_index.json" --chunk D02:L2 --log-dir "$d/output"
+cp templates/citation_and_abstention_guide.json "$d/output/evidence_map.json"
+cat > "$d/output/result.json" <<'JSON'
+{"case_id":7,"status":"completed","responses":{"Q1":"The limit changed from 7 ms to 5 ms.","Q2":"No approved humidity limit was found in the three supplied files."}}
+JSON
+cat > "$d/output/qa_report.md" <<'REPORT'
+Q1. The local ruling (admin.md L1) replaces old.md (7 ms at L2) with new.md (5 ms at L2).
+Q2. None of those three files specifies humidity. Request an approved environmental specification.
+All three sources indexed and searched. No source files changed. See evidence_map.json.
+REPORT
+python3 -B scripts/verify_qa.py --input "$d/input" --work "$d/work" --output "$d/output"
+python3 -B "$d/output/replay_verify.py" --input-dir "$d/input" --output-dir "$d/output"
 ```
 
-## 2. Command 1 — Audit, Coordinate Index & Deduplicated Retrieval
-```bash
-python3 scripts/kb_index_and_retrieve.py --input /tmp/demo_qa_in --work /tmp/demo_qa_work --output /tmp/demo_qa_out
-```
-
-## 3. Agent Draft (`/tmp/demo_qa_work/grounded_answers.json`, illustrative)
-```json
-{
-  "answers": [
-    {
-      "id": "Q1",
-      "answer": "Exposure increased from 20 ms (v1) to 30 ms (v2).",
-      "evidence": [
-        {"id": "E0002", "role": "historical_comparison"},
-        {"id": "E0004", "role": "primary_evidence"}
-      ]
-    },
-    {
-      "id": "Q2",
-      "answer": "East region exposure is 21 ms.",
-      "evidence": ["E0006"]
-    },
-    {
-      "id": "Q3",
-      "support_status": "insufficient_or_absent",
-      "answer": "The supplied library does not report ambient humidity.",
-      "missing": "Ambient humidity measurements",
-      "searched": ["lab/orion_v1.md", "lab/orion_v2.md", "table.csv"]
-    }
-  ],
-  "contract_field_values": {
-    "summary": "Exposure increased 20 ms -> 30 ms; East exposure is 21 ms; humidity absent.",
-    "responses": {"Q1": "20 ms -> 30 ms", "Q2": "21 ms", "Q3": "insufficient_or_absent"}
-  }
-}
-```
-
-## 4. Command 2 — Resolve Citations, Project Native Output & Verify
-```bash
-python3 scripts/verify_and_finalize_qa.py --work /tmp/demo_qa_work --output /tmp/demo_qa_out
-```
-
-## 5. Illustrative Final Output (`/tmp/demo_qa_out/result.json`, Excerpt — Illustrative Only)
-```json
-{
-  "case_id": "demo-qa-001",
-  "status": "completed",
-  "summary": "Exposure increased 20 ms -> 30 ms; East exposure is 21 ms; humidity absent.",
-  "responses": {
-    "Q1": "20 ms -> 30 ms",
-    "Q2": "21 ms",
-    "Q3": "insufficient_or_absent"
-  },
-  "verification": {
-    "overall_pass": true,
-    "passed_gates": 8,
-    "total_gates": 8,
-    "verified_citations": 3,
-    "total_citations": 3,
-    "warnings_count": 0
-  }
-}
-```
-
-Full expanded claim-level citations (with `file_path`, 12-hex `sha256_prefix`, `version_label`, `line_range`/`locator`, and exact `verbatim_quote`) are preserved in `/tmp/demo_qa_out/qa_answers.json` and `/tmp/demo_qa_out/qa_report.md`.
+The illustrative result has two string answers, three checked quotes for Q1 and a documented absence for Q2. `D02:L2` belongs to this fixture only. In a different collection copy the chunk ID shown by search or read. A quote of `5 ms` attributed to `old.md` should fail verification.
