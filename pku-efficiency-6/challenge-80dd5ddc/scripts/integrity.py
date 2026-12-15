@@ -248,7 +248,10 @@ def _inventory(root, man):
             if p.is_symlink() != record.get("is_symlink", False):
                 raise ValueError("input type changed: " + name)
             if p.is_symlink():
-                if os.readlink(p) != record["symlink_target"]:
+                link = os.readlink(p)
+                if str(record["symlink_target"]).startswith("sha256:"):
+                    link = "sha256:" + hashlib.sha256(os.fsencode(link)).hexdigest()
+                if link != record["symlink_target"]:
                     raise ValueError("input link changed: " + name)
                 continue
             if p.is_dir() != (name in dirs):
@@ -294,11 +297,18 @@ def replay(out, inp):
                 if int(r["mode_octal"], 8) != stat.S_IMODE(p.stat().st_mode) or p.is_symlink() != r["is_symlink"]:
                     raise ValueError("source mode or link changed")
     linked = 0
-    for entry in read("operations_log.json"):
+    operations = read("operations_log.json")
+    copies = {(e.get("src"), e.get("dst")) for e in operations
+              if e.get("op") in ("copy", "restore", "ingest") and e.get("status") == "ok"}
+    for entry in operations:
         if entry.get("status") != "ok":
             continue
         op, src, dst = (entry.get(k) for k in ("op", "src", "dst"))
-        if op in ("copy", "restore", "ingest", "quarantine"):
+        if op in ("copy", "restore", "ingest", "quarantine", "reuse"):
+            if op == "reuse":
+                main = entry.get("canonical_src")
+                if main == src or (main, dst) not in copies or sources.get(main) != sources.get(src):
+                    raise ValueError("canonical copy mismatch")
             if _hash(safe_output(out, dst)) != sources.get(src):
                 raise ValueError("copy mismatch")
             linked += 1

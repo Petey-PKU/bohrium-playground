@@ -14,6 +14,8 @@ from integrity import check_roots, finalize, verify_inputs
 from preview import check_previews
 from repairs import check_repairs, read, read_log
 from search_kb import auto_search
+from line_index import index_path, is_native, verify_lines
+from line_schema import typed, has_inventory
 
 INVALID = (KeyError, TypeError, IndexError, ValueError, OSError, AttributeError, RecursionError, OverflowError)
 
@@ -42,7 +44,13 @@ def _artifacts(out, audit, warnings):
             if not any(op["op"] == "exception_detected" and op.get("src") == e["path"] and op.get("code") == e["code"]
                        and op.get("recovery_action") == e["recovery_action"] for op in ops):
                 errors.append("Missing exception and recovery event for " + e["path"])
-        _, expected_searches = auto_search(expected, audit["workorder"])
+        results, expected_searches = auto_search(expected, audit["workorder"])
+        if (out/"search_results.json").is_file() and read(out,"search_results.json") != results:
+            errors.append("Search hits do not match the rebuilt index")
+        if (out/"search_kb.py").is_file() and (out/"search_kb.py").read_bytes()!=Path(__file__).with_name("lookup.py").read_bytes():
+            errors.append("Standalone search program changed")
+        if (out/"operations-log.json").is_file() and read(out,"operations-log.json")!=ops:
+            errors.append("Operation log snapshot is out of date")
         actual = {_stable(op, "timestamp") for op in ops if op["op"] == "kb_search" and "source" in op}
         for event in expected_searches:
             if _stable(event, "timestamp") not in actual:
@@ -87,7 +95,14 @@ def run_verify(input_dir: Path, output_dir: Path, work_dir=None):
         extra = read(output_dir, "evidence_map.json") if (output_dir / "evidence_map.json").exists() else []
         if not isinstance(extra, list):
             raise ValueError("Expected evidence map array")
-        bad, advisories, ledger, coverage, evidence = assess(result, extra, audit)
+        if typed(wo) or (index_path(wo) and is_native(wo)):
+            bad,ledger,coverage=verify_lines(audit,output_dir,work_dir,result,extra)
+            advisories=[]
+            evidence=dict(total_citations_verified=len(ledger),passed_citations=len(ledger),**{"pass":not bad})
+        else:
+            bad, advisories, ledger, coverage, evidence = assess(result, extra, audit)
+            if index_path(wo) or has_inventory(wo):
+                bad.extend(verify_lines(audit,output_dir,work_dir,result)[0])
         errors.extend(bad)
         warnings.extend(advisories)
         checks["G2_verbatim_citation_backlink"] = evidence

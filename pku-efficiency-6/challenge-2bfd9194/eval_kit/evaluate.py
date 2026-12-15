@@ -466,5 +466,5 @@ if __name__ == "__main__":
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     ok = result.wasSuccessful() and not result.skipped and not result.expectedFailures
     if ok:
-        print(f"[C1 v5.0] {result.testsRun}/{result.testsRun} PASS, zero skipped")
+        print(f"[C1 v6.0] {result.testsRun}/{result.testsRun} PASS, zero skipped")
     raise SystemExit(0 if ok else 1)

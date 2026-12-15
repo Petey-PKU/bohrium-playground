@@ -1,28 +1,21 @@
-# Research Library Skills (`pku-efficiency-6`, v3.0)
+# Research Library Skills · PKU Academic Efficiency 6 · v6.0
 
-Open-source Agent Skills for workorder-driven scientific file library management, executable recovery, versioning, archiving, and version-aware, source-linked knowledge base QA.
+Both skills take a read-only directory containing `case.json`, `task.md` and the actual research materials. The first run inventories the collection and performs authorized operations. Review the evidence and any outstanding questions before handing over the results. Use the same work and output directories to apply a JSON patch.
 
-## Included Skills
+| Skill | What it delivers | Start here |
+|---|---|---|
+| [Research Library Steward](./challenge-2bfd9194/SKILL.md) | Verified copies, recovery records, version relationships, a searchable catalog and a handover report | [Example](./challenge-2bfd9194/examples/minimal_example.md) · [Usage](./challenge-2bfd9194/README.md) |
+| [Research KB Grounded QA](./challenge-80dd5ddc/SKILL.md) | Answers with source coordinates, version evidence, explicit gaps and an offline search index | [Example](./challenge-80dd5ddc/examples/minimal_example.md) · [Usage](./challenge-80dd5ddc/README.md) |
 
-| Challenge | Skill Name | Directory | Core Capabilities (v3.0) |
-|---|---|---|---|
-| `challenge-2bfd9194` | `research-library-steward` | [`challenge-2bfd9194/`](./challenge-2bfd9194/SKILL.md) | 2-command workflow with safe early checkpoint, read-only `/input` audit (4-tuple permissions, symlink confinement, recoverable PDF, budgeted OCR), evidence-backed identity & `separate_documents`, executable `operations[]` & exact output-relative `custom_target_paths`, intent-aware current-version search, disclosure isolation, native `output_contract` projection (incl. closed schemas), 8-gate replay verifier |
-| `challenge-80dd5ddc` | `research-kb-grounded-qa` | [`challenge-80dd5ddc/`](./challenge-80dd5ddc/SKILL.md) | 2-command workflow with compact deduplicated `evidence_id` Evidence Bank, shorthand & full draft resolution, real XLSX `<row r>` & CSV physical lines, recoverable PDF & budgeted OCR, decoupled alias routing/abstention, disclosure isolation, `version_decisions` fork resolution, native `output_contract` projection (incl. closed schemas), hard integrity gates + advisory review warnings |
+## Offline checks
 
-## Zero-Dependency Design
-- **Core requirement**: Python 3.9+ standard library only (zero mandatory third-party packages, zero external API keys).
-- **Automatic container accelerators**: Dynamically probes and utilizes `fitz` (PyMuPDF), `pypdf`, `pdftotext`, `pdftoppm + tesseract` OCR (under a bounded 120s global `OCRBudget`) when present, with pure-stdlib fallbacks (including built-in OOXML `.docx`/`.xlsx`/`.pptx` XML parsing).
+Run these commands from this directory on a POSIX system with Python 3.9 or later. The tests create synthetic inputs in temporary directories.
 
-## Reproduce Self-Contained Offline Evaluation (`eval_kit/`, 40 Tests)
-Each Skill bundles its own pure-text synthetic fixture generator, expected invariants, scoring guide, and dynamically computed 20-test regression & ablation evaluator (zero hardcoded metrics):
-
-```bash
-# Challenge 1 (A01-A20 regressions, 8/8 gates, 3-run determinism, computed ablation)
-PYTHONDONTWRITEBYTECODE=1 python3 challenge-2bfd9194/eval_kit/evaluate.py
-
-# Challenge 2 (B01-B20 regressions, all 5 support statuses, 8/8 gates, 3-run determinism, computed ablation)
-PYTHONDONTWRITEBYTECODE=1 python3 challenge-80dd5ddc/eval_kit/evaluate.py
+```sh
+python3 -B -S challenge-2bfd9194/eval_kit/evaluate.py
+python3 -B -S challenge-80dd5ddc/eval_kit/evaluate.py
 ```
 
-## License
-MIT License — see [`../LICENSE`](../LICENSE).
+Keep the work directory private. Search indexes may contain authorized excerpts. Share them only with recipients who have the corresponding access rights. Some scanned documents require external OCR tools. Verify the interpretation of conflicting records, calculations and citations before use.
+
+[MIT License](../LICENSE)

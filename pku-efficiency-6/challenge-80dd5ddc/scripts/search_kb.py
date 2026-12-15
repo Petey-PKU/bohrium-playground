@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from lookup import Retrieval, routes, tokenize_bilingual
 import json
-import math
 from pathlib import Path
 import re
 import sys
@@ -16,96 +15,6 @@ from evidence import digest, parts, HIST
 from integrity import check_roots, safe_output, strict_loads
 from repairs import check_route, repair
 from workorder import parse_case_workorder
-
-
-def tokenize_bilingual(text):
-    for token in re.findall(r"[a-z0-9α-ωμ°]+(?:[._\-/][a-z0-9α-ωμ°]+)*", text.casefold()):
-        yield token
-        bits = re.split(r"[._\-/]+", token)
-        if len(bits) > 1:
-            yield from bits
-    for run in re.findall(r"[\u3400-\u9fff]+", text):
-        for i in range(max(1, len(run) - 1)):
-            yield run[i:i+2]
-
-
-def routes(kb):
-    result = {d["rel_path"]: d["rel_path"] for d in kb["documents"]}
-    for e in kb.get("repairs", []):
-        result[e["dst"]] = e["indexed_source"]
-    return result
-
-
-class Retrieval:
-    """Compute document frequency and term counts once for each query batch."""
-
-    def __init__(self, kb, ext=None, path=None, exclude=(), version="all", collapse=True):
-        self.aliases = {g["sha256"]:g["files"] for g in kb["exact_duplicates"]}
-        self.options = dict(ext=ext, path=path, exclude=sorted(exclude), version=version, collapse=collapse)
-        self.rows, self.df = [], Counter()
-        target = routes(kb).get(path)
-        excluded = set(exclude)
-        seen = set()
-        self.roles = kb.get("version_authority", {})
-        def rank_source(c):
-            mirror = self.roles.get(c["rel_path"], {}).get("source") == "exact_duplicate"
-            return (c["version_role"] != "canonical_current", mirror, c["rel_path"])
-        for ch in sorted(kb["chunks"], key=rank_source):
-            role, rel = ch["version_role"], ch["rel_path"]
-            if version == "canonical" and role != "canonical_current":
-                continue
-            if version == "historical" and role != "superseded_or_retracted":
-                continue
-            if ext and ch["ext"].lower() != ext.lower() or rel in excluded:
-                continue
-            if path and not (rel == target if target else path.casefold() in rel.casefold()):
-                continue
-            key = (ch["sha256"], ch["locator"])
-            if collapse and key in seen:
-                continue
-            seen.add(key)
-            terms = Counter(tokenize_bilingual(ch["text"] + " " + (ch.get("table_header") or "")))
-            self.rows.append((ch, terms, sum(terms.values())))
-            self.df.update(terms.keys())
-        self.avg = max(1, sum(n for _,_,n in self.rows) / max(1, len(self.rows)))
-
-    def search(self, query, top_k=8):
-        if top_k < 1 or not isinstance(query, str) or not query.strip():
-            raise ValueError("Expected meaningful query and positive top-k")
-        tokens = set(tokenize_bilingual(query))
-        n = len(self.rows)
-        scored = []
-        for ch, tf, length in self.rows:
-            matches = sorted(tokens.intersection(tf))
-            score = sum(math.log1p((n-self.df[t]+0.5)/(self.df[t]+0.5)) *
-                        (2.5 * tf[t] / (tf[t] + 1.5 * (0.25 + 0.75 * length / self.avg))) for t in matches)
-            txt = ch["text"]
-            literal = txt.casefold().find(query.strip().casefold())
-            score += 3 if literal >= 0 else 0
-            if not score:
-                continue
-            role = ch["version_role"]
-            score *= {"canonical_current":1.35, "superseded_or_retracted":0.45}.get(role, 1)
-            hit = {key: ch.get(key) for key in ("chunk_id","rel_path","version_role","locator","page",
-                   "paragraph_index","line_start","line_end","sheet","row","table_index","slide","sha256",
-                   "header_locator","source_method")}
-            start = min(max(0, literal-250), max(0, len(txt)-800))
-            hit.update(authority=self.roles.get(ch["rel_path"]), score=round(score, 5), matched_terms=[t[:80] for t in matches[:30]],
-                       duplicate_aliases=[p for p in self.aliases.get(ch["sha256"], []) if p != ch["rel_path"]],
-                       text=txt[start:start+800], text_start=start, text_length=len(txt),
-                       table_header=(ch.get("table_header") or "")[:300] or None)
-            scored.append(hit)
-        scored.sort(key=lambda h:(h["version_role"] == "superseded_or_retracted", -h["score"],
-                                  h["rel_path"], h["locator"]))
-        return scored[:top_k]
-
-    def run(self, query, top_k, qid=None):
-        hits = self.search(query, top_k)
-        out = dict(id=qid, hit_count=len(hits), hits=hits)
-        log = dict(op="kb_search", status="ok", question_id=qid, query_sha256=digest(query),
-                   filters={**self.options, "top_k":top_k}, indexed_units=len(self.rows), hit_count=len(hits),
-                   hit_ids=[h["chunk_id"] for h in hits], timestamp=utc_now_iso())
-        return out, log
 
 
 def bm25_search(kb_index, query, top_k=8, ext_filter=None, path_filter=None, exclude_paths=None,
@@ -121,7 +30,7 @@ def auto_search(kb, workorder):
     engine = Retrieval(kb)
     results, log = [], []
     for q in items:
-        row, event = engine.run(q["question"], 6, q["id"])
+        row, event = engine.run(q["question"], 12, q["id"])
         event.update(source=q["source"])
         results.append(row)
         log.append(event)

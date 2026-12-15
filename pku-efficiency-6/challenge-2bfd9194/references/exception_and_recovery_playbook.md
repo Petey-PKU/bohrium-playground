@@ -1,4 +1,4 @@
-# Operation recipes · v5.0
+# Operation recipes · v6.0
 
 Use the [sample plan](../templates/ops_plan_template.json) or edit a copy of `plan_draft.json`. Each row below is a JSON object in `operations`. All paths are relative, with `src` under input and `dst` under output. Specify exact file destinations without a trailing slash. Never target generated ledgers, the native result or an input path through a link.
 

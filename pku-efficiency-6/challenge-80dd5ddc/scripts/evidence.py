@@ -1,8 +1,10 @@
 """Resolve exact native QA evidence. Never echo attempted quotes on failure."""
 from __future__ import annotations
 
+from lookup import parts
 import hashlib
 import re
+from decimal import Decimal
 
 FILES = ("file_path", "source_file", "file", "path", "document", "doc_path", "source_path",
          "source", "document_id", "source_ref", "rel_path", "file_ref")
@@ -121,23 +123,6 @@ def _matches(u, source):
     return cell or ""
 
 
-def parts(u, cell=""):
-    """Yield citable text fragments, excluding generated labels and table delimiters."""
-    if u.get("col_map"):
-        for col, value in u["col_map"].items():
-            ref = col + str(u["row"])
-            if not cell or cell == ref:
-                yield ref, value
-    elif u.get("table_index"):
-        for i, paras in enumerate(u["cell_paragraphs"], 1):
-            for j, text in enumerate(paras, 1):
-                ref = f"cell {i} paragraph {j}"
-                if not cell or cell == ref:
-                    yield ref, text
-    else:
-        yield "", u["text"]
-
-
 def verify_link(node, parent, docs, authority, texts):
     source = [node] + [node[k] for k in FILES if isinstance(node.get(k), dict)] + parent
     ref = _string(_one(source, FILES))
@@ -218,6 +203,49 @@ def _body(item):
         return next((item[k] for k in ("answer", "answer_text", "response", "claim", "claim_text",
                                        "text", "value", "conclusion", "finding", "claims") if k in item), None)
     return item
+
+
+MEASURE = re.compile(r"(?<![a-zA-Z0-9_.])([-+−]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*"
+                     r"(nm/h|nm|µm|μm|mm|cm|mg|kg|g|mW|MW|W|dB|ms|µs|μs|ns|s|h|hours?|Hz|kHz|V|mV|nA|K|°C|%|毫秒|秒|小时|纳米|千克)"
+                     r"(?![a-zA-Z0-9_/])")
+LABEL = re.compile(r"(?i)\b(canonical|current|latest|new|old|former|previous|prior|obsolete|superseded|retracted|historical)\b"
+                   r"|现行|当前|新版|旧版|旧稿|作废|撤回|历史")
+DERIVED = re.compile(r"(?i)\b(from|instead of|increased|decreased|difference|converted|delta|change|ratio|sum|mean)\b|增加|減少|减少|差值|换算|相差|而非|不是|由|→|从")
+
+
+def measurements(text):
+    units={"毫秒":"ms","纳米":"nm","秒":"s","千克":"kg","hours":"h","hour":"h","小时":"h","μm":"µm","μs":"µs"}
+    for m in MEASURE.finditer(text):
+        yield Decimal(m[1].replace("−","-")), units.get(m[2],m[2])
+
+
+def check_claim(body, pairs):
+    """Detect explicit contradictory bindings. Leave arithmetic/ambiguous prose for review."""
+    by_role = {"canonical_current":set(), "superseded_or_retracted":set()}
+    quantities=set()
+    for quote,role in pairs:
+        values=set(measurements(quote))
+        quantities.update(values)
+        if role in by_role:
+            by_role[role].update(values)
+    for clause in re.split(r"[,;，。；\n]|\.\s+| / ",body):
+        if DERIVED.search(clause):
+            continue
+        labels=[m[0].casefold() for m in LABEL.finditer(clause)]
+        roles={"canonical_current" if x in {"canonical","current","new","latest","现行","当前","新版"}
+               else "superseded_or_retracted" for x in labels}
+        if len(roles)==1:
+            intended=roles.pop()
+            other=next(k for k in by_role if k!=intended)
+            for v in measurements(clause):
+                if v in by_role[other]-by_role[intended]:
+                    return "quantity belongs to another version. Separate the old and current claims"
+        if len(quantities)==1 and len(pairs)==1:
+            val,unit=next(iter(quantities))
+            for v,u in measurements(clause):
+                if v==val and u!=unit:
+                    return "unit differs from the sole cited value"
+    return ""
 
 
 def assess(result, sidecar, audit):
@@ -369,10 +397,18 @@ def assess(result, sidecar, audit):
         if refs and isinstance(body, str):
             # Surface potential omissions, including changed signs or units. Conversions,
             # table headings and derived comparisons can all legitimately differ.
-            measure = r"(?<![\w.])[-+−]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?\s*(?:ms|dB|nm|µm|μm|kg|mg|mW|MW|W|K|hours?)\b"
             present = " ".join(texts[i] for i in refs)
-            if any(x not in present for x in re.findall(measure, body)):
+            if set(measurements(body)) - set(measurements(present)):
                 warnings.append(ptr + " quantity absent as written in quotes. Confirm signs, units, calculations and headers.")
+            # Assembled atomic bindings carry an explicit version role. Reject
+            # proven swaps but never reclassify a provisional extract as fact.
+            if status != "pending_review" and not ptr.endswith("/draft"):
+                conflict = check_claim(body,[(texts[i],ledger[i]["version_role"]) for i in refs])
+                if conflict:
+                    errors.append(ptr+" "+conflict)
+                if re.search(r"(?i)\b(?:no|not|never|without)\b|无效|不支持|未通过|不得|并非",present) and not re.search(
+                        r"(?i)\b(?:no|not|never|without|failed|invalid)\b|不|未|否|无|禁|失败|撤回|作废",body):
+                    warnings.append(ptr+" check negation in cited statements")
         if status == "conflicting_evidence":
             distinct = {(ledger[i]["source_sha256"], tuple(ledger[i]["verified_locators"])) for i in refs}
             if len(distinct) < 2:

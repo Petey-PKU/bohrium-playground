@@ -16,7 +16,7 @@ from formats import (
     inspect_permissions_and_symlink, normalize_text_hash, safe_relpath,
     sha256_file, sha256_bytes, utc_now_iso,
 )
-from workorder import parse_case_workorder, validate_output_contract
+from workorder import parse_case_workorder, validate_output_contract, prose_denies
 from integrity import (_token_digests, atomic_write, check_roots, safe_output, strict_loads,
                        verify_inputs, write_sha256sums)
 
@@ -38,7 +38,8 @@ def _extract_provenance_metadata(rel_path: str, extracted: Dict[str, Any]) -> Di
         "operator": [
             (r"(?im)^(?:operator|实验员|操作员)\s*[:：]\s*(.+)$", "explicit_header"),
         ],
-        "lead_engineer": [(r"(?im)^lead\s+engineer\s*[:：]\s*(.+)$", "explicit_header")],
+        "owner": [(r"(?im)^(?:owner|项目负责人|负责人|责任人)\s*[:：]\s*(.+)$", "explicit_header")],
+        "lead_engineer": [(r"(?im)^(?:lead\s+engineer|主管工程师|首席工程师)\s*[:：]\s*(.+)$", "explicit_header")],
         "maintainer": [
             (r"(?im)^(?:maintainer|整理人|维护人)\s*[:：]\s*(.+)$", "explicit_header"),
         ],
@@ -195,22 +196,22 @@ def _extract_admin_and_alias_signals(rel_path: str, extracted: Dict[str, Any], d
         }
     notes: List[Dict[str, str]] = []
     text = extracted.get("full_text") or ""
-    is_admin_filename = bool(re.search(r"(?i)(readme|note|changelog|version|alias|index|manifest|errata|admin|bulletin|说明|版本|别名|目录|清单|公告)", rel_path))
+    is_admin_filename = bool(re.search(r"(?i)(readme|note|changelog|version|alias|index|manifest|errata|admin|bulletin|说明|版本|别名|目录|清单|公告|管理|行政|裁定|通知|决议|裁决|批复|更正|通告|修订|勘误|发布记录|裁示|ruling|decision|directive|release|policy)", rel_path))
     for u in extracted.get("units", []):
         utxt = u.get("text", "").strip()
         if not utxt:
             continue
-        if ADMIN_NOTE_RE.search(utxt) or re.search(r"(?i)replaced|withdrawn|retired|撤回", utxt) or (is_admin_filename and ("->" in utxt or "→" in utxt or "alias" in utxt.lower())):
+        if ADMIN_NOTE_RE.search(utxt) or re.search(r"(?i)replaced|withdrawn|retired|撤回|仅采用|定为|正本|停用|现用|生效|批准|有效版本|替换|废止", utxt) or (is_admin_filename and ("->" in utxt or "→" in utxt or "alias" in utxt.lower())):
             notes.append({"file": rel_path, "locator": u.get("locator", ""), "excerpt": utxt[:300]})
 
     internal_status = "unknown"
-    if SUPERSEDED_STATUS_RE.search(text) or re.search(r"(?im)^(?:status|状态)\s*[:：]\s*(?:draft|withdrawn|retracted|not approved|撤回|失效)", text):
+    if SUPERSEDED_STATUS_RE.search(text) or re.search(r"(?im)^(?:status|状态)\s*[:：]\s*(?:draft|withdrawn|retracted|not approved|撤回|失效|过期|历史|已停用|旧版|废止|非现行|已归档)", text):
         internal_status = "superseded_or_draft"
-    elif CANONICAL_STATUS_RE.search(text) or re.search(r"(?im)^status\s*:\s*(?:approved|canonical|current)\s*$",text):
+    elif CANONICAL_STATUS_RE.search(text) or re.search(r"(?im)^(?:status|状态)\s*[:：]\s*(?:approved|canonical|current|现行|生效|已批准|有效|当前有效)\s*$",text):
         internal_status = "canonical_current"
 
     return {
-        "is_admin_or_note_file": is_admin_filename or bool(re.search(r"(?im)^#?\s*(?:administrative|版本公告|版本说明|supersession)", text)),
+        "is_admin_or_note_file": is_admin_filename or bool(re.search(r"(?im)^#?\s*(?:administrative|(?:归档|版本|资料|文档|数据|实验室)?管理公告|版本公告|版本说明|supersession)", text)),
         "admin_note_lines": notes,
         "internal_status": internal_status,
     }
@@ -370,7 +371,11 @@ def audit_input_library(
             if not include_control_files and cur_dir == input_dir and entry.name in control_names:
                 continue
 
-            perm = inspect_permissions_and_symlink(entry, input_dir)
+            perm = inspect_permissions_and_symlink(entry, input_dir, workorder["case_unreadable_paths"], workorder["task_md"])
+            if not perm["is_dir"] and prose_denies(workorder["task_md"], rel, perm["owner_only_mode"])[1]:
+                case_prohibited.add(rel)
+            if formats.restricted_path(rel, workorder["case_prohibited_paths"]):
+                case_prohibited.add(rel)
             if perm["is_dir"] and not perm["is_symlink"]:
                 discovered_dirs.append({
                     "rel_path": rel,
@@ -384,7 +389,7 @@ def audit_input_library(
                         "type": "directory",
                         "code": perm["unreadable_reason"] or "ERR_DIR_UNREADABLE",
                         "detail": f"Directory has mode {perm['mode_octal']} and is not readable under policy.",
-                        "recovery_action": f"Restore owner read+execute permissions (chmod u+rx '{rel}') and re-run.",
+                        "recovery_action": "Obtain access authorization and re-run if permitted.",
                     })
                     continue
                 _walk(entry)
@@ -433,6 +438,8 @@ def audit_input_library(
                     "code": code,
                     "detail": f"File unreadable (mode={perm['mode_octal']}, symlink={perm['is_symlink']}, target={perm['symlink_target']}).",
                     "recovery_action": (
+                        "Request explicit permission to read this file or obtain an authorized copy. Do not open or hash before approval."
+                        if code == "ERR_POLICY_NO_READ" else
                         "Obtain minimum authorized read permission (e.g. chmod u+r / 0600) from owner and re-run."
                         if "PERMISSION" in code else
                         "Repair or replace symlink so it points to an authorized regular file inside /input."
@@ -459,6 +466,17 @@ def audit_input_library(
                 doc_rec["sha256"] = sha256_file(entry)
                 doc_rec["hash_verified"] = True
                 sha256_groups[doc_rec["sha256"]].append(rel)
+                expected = workorder["expected_sha256"].get(rel)
+                if expected and expected != doc_rec["sha256"]:
+                    code = "ERR_SHA256_MISMATCH"
+                    doc_rec.update(extract_error=code, hash_verified=False, extraction_status="blocked",
+                                   expected_sha256=expected)
+                    doc_rec["signals"]["copy_prohibited"] = True
+                    exceptions.append(dict(path=rel, type="file", code=code,
+                        detail="Supplied and measured SHA-256 differ. Ingestion paused.",
+                        recovery_action="暂停入库。向提供方核对预期 SHA-256，重新传输并复算一致后再入库。"))
+                    documents.append(doc_rec)
+                    continue
                 with entry.open("rb") as f:
                     head = f.read(4096)
                 magic, mismatch = detect_magic(head, entry.suffix.lower())
@@ -580,6 +598,15 @@ def audit_input_library(
         exceptions.append(dict(path=".", type="directory", code="ERR_DIR_UNREADABLE", detail="Input root blocked",
                                recovery_action="Request authorized traversal and read access."))
     withheld_tokens = _isolate(documents, case_prohibited, exceptions)
+    no_copy = workorder["case_no_copy_paths"]
+    blocked_hashes = {d["sha256"] for d in documents if d["sha256"] and formats.restricted_path(d["rel_path"], no_copy)}
+    for d in documents:
+        limits = workorder["forbidden_destinations"]
+        forbidden = limits.get(d["rel_path"], limits.get(d["filename"], []))
+        if forbidden:
+            d["signals"]["forbidden_destinations"] = forbidden
+        if d["sha256"] in blocked_hashes or formats.restricted_path(d["rel_path"], no_copy):
+            d["signals"]["copy_prohibited"] = True
     allowed = {d["sha256"] for d in documents if not d["signals"]["disclosure_prohibited"]}
     cache = {k: v for k, v in cache.items() if k.partition(":")[0] in allowed}
     if set(cache) != original_cache_keys:

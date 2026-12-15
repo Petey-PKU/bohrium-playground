@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from argparse import Namespace
 from pathlib import Path
 import shutil
 import stat
@@ -12,7 +14,8 @@ from doc_extract import audit_input_library, sha256_file, utc_now_iso
 from integrity import atomic_write, safe_output, strict_loads, verify_inputs
 
 RESERVED = {"result.json", "evidence_map.json", "library_manifest.json", "kb_index.json", "qa_report.md",
-            "operations_log.json", "citation_audit.json", "input_sha256sums.txt", "sha256sums.txt", "replay_verify.py"}
+            "operations_log.json", "operations-log.json", "citation_audit.json", "input_sha256sums.txt",
+            "sha256sums.txt", "replay_verify.py", "search_kb.py", "answers.json", "search_results.json"}
 
 
 def dump(dst, obj):
@@ -34,6 +37,8 @@ def _admit(docs, path, copy=False):
     d = docs.get(path)
     if not d or not d["sha256"] or not d["permissions"]["effective_readable"]:
         raise ValueError("Source missing or unreadable")
+    if copy and d["signals"].get("copy_prohibited"):
+        raise ValueError("Copy forbidden by workorder")
     if d["signals"]["disclosure_prohibited"] and not (copy and d["signals"].get("owner_archive_only")):
         raise ValueError("Disclosure not authorized")
     return d
@@ -43,6 +48,8 @@ def _intent(audit, specs, copies):
     op, src, dst = (specs[k] for k in ("op", "src", "dst"))
     docs = {d["rel_path"]: d for d in audit["documents"]}
     source = _admit(docs, src, op == "copy")
+    if any(dst==p or dst.startswith(p.rstrip("/")+"/") for p in source["signals"].get("forbidden_destinations",[])):
+        raise ValueError("Destination forbidden by workorder")
     if dst.split("/")[0].casefold() in RESERVED or dst in docs and (op == "alias" or dst != src):
         raise ValueError("Reserved or shadowed destination")
     sha = source["sha256"]
@@ -138,14 +145,15 @@ def check_repairs(out, ops, audit):
     return list(generated.values())
 
 
-def repair(args):
+def repair(args, audit=None):
     inp, out = Path(args.input).resolve(), Path(args.output).resolve()
     ops = read_log(out)
     kind = args.cmd[3:]
     specs = dict(op=kind, src=args.src, dst=args.dst)
     try:
         dst = safe_output(out, args.dst)
-        audit = audit_input_library(inp, work_dir=Path(args.work).resolve() if args.work else None)
+        if audit is None:
+            audit = audit_input_library(inp, work_dir=Path(args.work).resolve() if args.work else None)
         if verify_inputs(audit, out):
             # The requested files may be precisely what is missing before repair.
             basic = dict(audit, workorder={**audit["workorder"], "required_files": []})
@@ -178,6 +186,8 @@ def repair(args):
                         raise ValueError("Source changed during copy")
                     tmp.chmod(row["dst_mode"])
                     os.replace(tmp, dst)
+        if row in prior:
+            return row
         ops.append(dict(row, timestamp=utc_now_iso()))
         projection = check_repairs(out, ops, audit)
         dump(out / "operations_log.json", ops)
@@ -189,3 +199,88 @@ def repair(args):
                         recovery_action="Check authorization, input bytes, exact paths and destination collision. Retry safely."))
         dump(out / "operations_log.json", ops)
         raise
+
+
+def instructions(audit):
+    """Resolve complete explicit repair clauses only. Never infer a write from source text."""
+    wo = audit["workorder"]
+    docs = {d["rel_path"]: d for d in audit["documents"]}
+    rules = [dict(op) for op in wo["required_operations"]]
+    for clause in re.split(r"[;；。\n]|\.\s+|[,，]\s*(?=(?:不得|禁止|不要|请勿|严禁|never|do not|must not))", wo["task_md"], flags=re.I):
+        if re.search(r"(?i)\b(?:do not|never|optional|example|must not|no need|don't)\b|可选|示例|禁止|不得|不允许|无需|不要", clause):
+            continue
+        paths = [p.strip().removeprefix("/input/").removeprefix("/app/output/").removeprefix("./")
+                 for p in re.findall(r"[`“\"]([^`”\"\n]+)[`”\"]", clause)]
+        if not paths:
+            continue
+        inputs = list(dict.fromkeys(p for p in paths if p in docs))
+        outputs = list(dict.fromkeys(p for p in paths if p not in docs and ("/" in p or "." in p)))
+        if re.search("(?i)alias|别名|指针|redirect|重定向", clause) and re.search(
+                "(?i)create|write|add|repair|build|make|link|保存|输出|创建|建立|写入|设为|生成|修复",clause):
+            possible = [p for p in outputs if p.endswith(".alias.json")]
+            if len(possible) == 1:
+                outputs = possible
+            if len(outputs) != 1:
+                continue
+            rule = dict(op="alias", dst=outputs[0])
+            if len(inputs) == 2:
+                a,b = inputs
+                roles = audit["version_authority"]
+                if roles.get(a, {}).get("role") == "canonical_current" and roles.get(a, {}).get("source") != "exact_duplicate":
+                    a,b = b,a
+                rule.update(src=a, canonical=b)
+            elif len(inputs) == 1:
+                info = audit["version_authority"].get(inputs[0], {})
+                target = info.get("canonical_path") or info.get("superseded_by")
+                if target:
+                    rule.update(src=inputs[0],canonical=target)
+        elif (len(inputs)==1 and len(outputs)==1 and
+              re.search(r"(?i)\b(?:restore|copy|recover)\b|复制|拷贝|恢复|还原",clause)):
+            rule = dict(op="copy", src=inputs[0], dst=outputs[0])
+        else:
+            continue
+        prior = next((r for r in rules if r.get("dst") == rule["dst"]), None)
+        if prior:
+            for k, v in rule.items():
+                prior.setdefault(k,v)
+        else:
+            rules.append(rule)
+    return rules
+
+
+def perform(inp, work, out, audit, additions):
+    issues = []
+    rules = instructions(audit)
+    for patch in additions:
+        if not isinstance(patch, dict) or not isinstance(patch.get("dst"), str) or not isinstance(patch.get("op"),str):
+            issues.append("operations entries require op and dst")
+            continue
+        matched = next((r for r in rules if patch["dst"] == r.get("dst")), None)
+        if matched:
+            for k, v in patch.items():
+                matched.setdefault(k, v)
+        else:
+            rules.append(patch)
+    for rule in sorted(rules, key=lambda r: r["op"] == "alias"):
+        kind = rule["op"]
+        if kind not in ("alias","copy","restore","recover"):
+            if kind not in ("index","reindex","build_index","rebuild_index","corpus_index","search","kb_search"):
+                issues.append("Review custom operation " + kind)
+            continue
+        kind = "alias" if kind=="alias" else "copy"
+        src, dst = rule.get("src"), rule.get("dst")
+        canonical = rule.get("canonical", rule.get("canonical_target"))
+        if any(not isinstance(v,str) or not v for v in [src,dst]+([canonical] if kind=="alias" else [])):
+            issues.append("Specify src, dst and alias canonical for " + str(dst or kind))
+            continue
+        canonical = (canonical or "").removeprefix("/input/")
+        prior = read_log(out)
+        ns = rule.get("namespace", "output" if any(
+            e.get("op")=="copy" and e.get("dst")==canonical and e.get("status")=="ok" for e in prior) else "input")
+        a = Namespace(cmd="op-"+kind, input=inp, work=work, output=out, src=src, dst=dst, canonical=canonical, namespace=ns)
+        try:
+            row = repair(a, audit)
+            check_route(out, read(out,"kb_index.json"), row["dst"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            issues.append(str(dst)+" "+(str(exc) if isinstance(exc, ValueError) else type(exc).__name__))
+    return issues

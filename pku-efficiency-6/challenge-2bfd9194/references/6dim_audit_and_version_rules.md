@@ -1,4 +1,4 @@
-# Evidence dictionary and limits · v5.0
+# Evidence dictionary and limits · v6.0
 
 Use `library_manifest.json` as the machine-readable inventory. `schema_version` is the skill version. The [schema](../templates/manifest_6dim_schema.json) describes its core fields. Root `case.json` and `task.md` are controls with their own `control_sha256`. The six dimensions describe the remaining entries.
 

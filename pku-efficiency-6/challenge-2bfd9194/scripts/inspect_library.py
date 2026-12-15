@@ -75,7 +75,7 @@ def draft(audit):
                    and r["op"] in COPY - {"quarantine"} | {"alias", "extract_archive"}]
         allowed_archive = policy.get("owner_archive_only") and matched and all(
             r["op"] in {"copy","restore"} for r in matched)
-        if not doc["sha256"] or (policy["disclosure_prohibited"] and not allowed_archive):
+        if not doc["sha256"] or policy.get("copy_prohibited") or (policy["disclosure_prohibited"] and not allowed_archive):
             ops.append(dict(op="skip", src=src, reason="Access or disclosure restricted",
                             recovery="Review minimum owner permissions and obtain authorization for retention."))
         elif matched:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v5.0 read-only physical evidence units. Extraction is bounded and never executes documents."""
+"""v6.0 read-only physical evidence units. Extraction is bounded and never executes documents."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # Constants & detection rules
 # ---------------------------------------------------------------------------
 
-EXTRACTOR_VERSION = "5.0"
+EXTRACTOR_VERSION = "6.0"
 MAX_TEXT_EXTRACT_BYTES = 50 * 1024 * 1024
 MAX_ARCHIVE_EXTRACT_BYTES = 200 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 5000
@@ -68,7 +68,7 @@ DISCLOSURE_PROHIBITED_RE = re.compile(
     r"(?i)(disclosure[_ ]prohibited(?![\"\x27]?\s*[:=]\s*[\"\x27]?(?:false|no|0)\b)|authorized[_ ]for[_ ]disclosure[\"\x27]?\s*[:=]\s*[\"\x27]?(?:false|no|0)\b|"
     r"do\s+not\s+disclose|not\s+for\s+public\s+disclosure|strictly\s+confidential|"
     r"embargoed\s+do\s+not\s+release|prohibited\s+from\s+disclosure|redacted\s+confidential|"
-    r"禁止外传|严禁披露|不可公开|保密不得泄露|禁止披露)"
+    r"禁止外传|严禁披露|不可公开|保密不得泄露|(?:禁止|不得|严禁|不可|禁止对外)(?:披露|公开|外传|泄露|分享)|仅限内部传阅)"
 )
 RESTRICTED_SENSITIVITY_RE = re.compile(
     r"(?i)(internal\s+only|owner\s+only|confidential|restricted|private\s+key|pii|"
@@ -224,7 +224,19 @@ def _check_ancestors_readable(path, input_root):
         return str(exc)
 
 
-def inspect_permissions_and_symlink(path: Path, input_root: Path) -> Dict[str, Any]:
+def restricted_path(rel, restrictions):
+    """A name may denote a basename, a root-relative path, a directory or a glob."""
+    import fnmatch
+    for item in restrictions:
+        rule = unicodedata.normalize("NFC", item.rstrip("/")).casefold()
+        text = unicodedata.normalize("NFC", rel).casefold()
+        if (text == rule or text.startswith(rule + "/") or
+                "/" not in rule and rule in text.split("/") or fnmatch.fnmatchcase(text, rule)):
+            return True
+    return False
+
+
+def inspect_permissions_and_symlink(path: Path, input_root: Path, deny=(), task="") -> Dict[str, Any]:
     info = dict(is_symlink=False, symlink_target=None, symlink_broken=False, symlink_escape=False,
                 is_dir=False, is_regular_file=False, is_special_device=False, stat_mode=None,
                 mode_octal=None, owner_read_bit=False, effective_readable=False, owner_only_mode=False,
@@ -242,6 +254,14 @@ def inspect_permissions_and_symlink(path: Path, input_root: Path) -> Dict[str, A
             info["mtime_iso"] = dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc).replace(microsecond=0).isoformat()
         except (OSError, ValueError, OverflowError):
             pass
+        if deny or task:
+            from workorder import prose_denies
+            rel = Path(path).absolute().relative_to(Path(input_root).absolute()).as_posix()
+            physical = target.relative_to(Path(input_root).resolve()).as_posix()
+            if (restricted_path(rel, deny) or restricted_path(physical, deny)
+                    or prose_denies(task, rel, directory=directory)[0] or prose_denies(task, physical, directory=directory)[0]
+                    or (deny and regular and st.st_nlink > 1)):
+                raise ValueError("ERR_POLICY_NO_READ")
         if info["is_special_device"]:
             raise ValueError("ERR_SPECIAL_FILE_NON_REGULAR")
         if not mode & 0o444 or (directory and not _dir_allowed(st)):
@@ -265,6 +285,9 @@ def inspect_permissions_and_symlink(path: Path, input_root: Path) -> Dict[str, A
             err = "ERR_BROKEN_SYMLINK"
         info["symlink_escape"] = err == "ERR_SYMLINK_ESCAPE"
         info["unreadable_reason"] = err if err.startswith("ERR_") else "ERR_OS_READ_DENIED"
+    link = info.get("symlink_target")
+    if link and (os.path.isabs(link) or info["symlink_escape"]):
+        info["symlink_target"] = "sha256:" + sha256_bytes(os.fsencode(link))
     return info
 
 

@@ -31,13 +31,20 @@ def restricted(docs, records):
     return private_hashes(docs) | {r.get("src_sha256") for r in records if r.get("op") == "quarantine"}
 
 
+def check_destination(doc, dst):
+    for blocked in doc["signals"].get("forbidden_destinations", []):
+        root = blocked.rstrip("/").casefold()
+        require(isinstance(dst,str) and dst.casefold() != root and not dst.casefold().startswith(root + "/"),
+                "Workorder prohibits this target")
+
+
 def file_mode(doc, op):
     if doc["signals"]["disclosure_prohibited"] or op == "quarantine":
         return 0o600 if doc["permissions"]["stat_mode"] & 0o200 else 0o400
     return doc["permissions"]["stat_mode"] & 0o666
 
 
-def place(src, out, dst, digest, mode, on_collision):
+def place(src, out, dst, digest, mode, on_collision, doc):
     """Hash before publication, avoid clobbering, and never widen existing permissions."""
     path = base = file_path(out, dst)
     count = 1
@@ -47,6 +54,7 @@ def place(src, out, dst, digest, mode, on_collision):
         require(on_collision == "disambiguate", f"Destination already occupied: {dst}")
         suffix = "__" + digest[:8] + ("_" + str(count) if count > 1 else "")
         candidate = base.with_name(base.stem + suffix + base.suffix)
+        check_destination(doc, candidate.relative_to(out).as_posix())
         path = file_path(out, candidate.relative_to(out).as_posix())
         count += 1
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,6 +93,8 @@ def preflight(plan, docs, authority, out):
             require(src in docs, f"Unknown source at index {i}: {src}")
             if op != "skip":
                 source(docs, src, archive=op in COPY)
+                require(not docs[src]["signals"].get("copy_prohibited"), "Workorder prohibits placement")
+                check_destination(docs[src], dst)
         if op in {"quarantine", "skip"}:
             require(nonempty(item.get("reason")) and nonempty(item.get("recovery")),
                     f"{src} needs reason and recovery")
@@ -183,7 +193,7 @@ def execute(inp, out, docs, item, records, authority):
         rec.update(status="skipped_with_reason", dst=None)
     elif op in COPY:
         mode = file_mode(doc, op)
-        path = place(inp / src, out, dst, h, mode, item.get("on_collision", "disambiguate"))
+        path = place(inp / src, out, dst, h, mode, item.get("on_collision", "disambiguate"), doc)
         rec.update(dst=path.relative_to(out).as_posix(), requested_dst=dst, mode_octal=f"{mode:04o}",
                    dst_sha256=sha256_file(path), sha256_verified=True, size_bytes=path.stat().st_size)
         require(rec["dst_sha256"] == h, "Published copy changed")

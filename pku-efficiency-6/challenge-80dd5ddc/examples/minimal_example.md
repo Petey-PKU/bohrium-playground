@@ -1,41 +1,28 @@
-# Local example · closed answers with separate evidence
+# 本地可复现示例
 
-Run in one POSIX shell from the package root. All inputs and results are illustrative. The two string answers must stay inside the native closed object. Their citations and search scope go into a sidecar.
+以下为合成示例，不是正式资料或评分结果。用 POSIX shell 从 Skill 根目录运行。目录顺序产生 D01、D02、D03 三个 ID。
 
 ```sh
-set -eu
-d=$(mktemp -d)
-mkdir "$d/input" "$d/work" "$d/output"
-cat > "$d/input/case.json" <<'JSON'
-{
-  "case_id":7,
-  "questions":{"Q1":"What is the current limit and how did it change?","Q2":"What humidity limit was approved?"},
-  "output_contract":{
-    "type":"object","required":["case_id","status","responses"],"additionalProperties":false,
-    "properties":{"case_id":{"type":"integer"},"status":{"type":"string"},
-      "responses":{"type":"object","required":["Q1","Q2"],"additionalProperties":{"type":"string"}}}
-  }
-}
-JSON
-printf '%s\n' 'Answer both questions and document your evidence separately.' > "$d/input/task.md"
-printf '%s\n' 'Version: v2' 'limit: 5 ms' > "$d/input/new.md"
-printf '%s\n' 'Version: v1' 'limit: 7 ms' > "$d/input/old.md"
-printf '%s\n' 'new.md supersedes old.md.' > "$d/input/admin.md"
-python3 -B scripts/index_corpus.py --input "$d/input" --work "$d/work" --output "$d/output"
-cat "$d/work/corpus_brief.md"
-python3 -B scripts/search_kb.py search --index "$d/output/kb_index.json" --query 'limit' --version canonical --log-dir "$d/output"
-python3 -B scripts/search_kb.py cite --index "$d/output/kb_index.json" --chunk D02:L2 --log-dir "$d/output"
-cp templates/citation_and_abstention_guide.json "$d/output/evidence_map.json"
-cat > "$d/output/result.json" <<'JSON'
-{"case_id":7,"status":"completed","responses":{"Q1":"The limit changed from 7 ms to 5 ms.","Q2":"No approved humidity limit was found in the three supplied files."}}
-JSON
-cat > "$d/output/qa_report.md" <<'REPORT'
-Q1. The local ruling (admin.md L1) replaces old.md (7 ms at L2) with new.md (5 ms at L2).
-Q2. None of those three files specifies humidity. Request an approved environmental specification.
-All three sources indexed and searched. No source files changed. See evidence_map.json.
-REPORT
-python3 -B scripts/verify_qa.py --input "$d/input" --work "$d/work" --output "$d/output"
-python3 -B "$d/output/replay_verify.py" --input-dir "$d/input" --output-dir "$d/output"
+T=$(mktemp -d)
+mkdir "$T/input"
+printf '%s\n' '{"case_id":"demo","questions":{"Q1":"Compare exposure in new.md and old.md."}}' > "$T/input/case.json"
+printf '%s\n' 'Use the local ruling. Cite each limit.' > "$T/input/task.md"
+printf '%s\n' 'new.md supersedes old.md as canonical.' > "$T/input/admin.md"
+printf '%s\n' 'Version: v2' 'exposure: 5 ms' > "$T/input/new.md"
+printf '%s\n' 'Version: v1' 'exposure: 8 ms' > "$T/input/old.md"
+chmod 644 "$T"/input/*
+python3 -B -S scripts/run.py --input "$T/input" --work "$T/work" --output "$T/output"
+python3 -B -S scripts/run.py --input "$T/input" --work "$T/work" --output "$T/output" --patch '{"answers":{"Q1":{"claims":[["Current exposure is 5 ms","D02:L2"],["Old exposure was 8 ms","D03:L2"]]}}}'
+python3 -B -S "$T/output/search_kb.py" search --query exposure
+python3 -B -S "$T/output/replay_verify.py" --input-dir "$T/input"
+cat "$T/output/qa_report.md"
 ```
 
-The illustrative result has two string answers, three checked quotes for Q1 and a documented absence for Q2. `D02:L2` belongs to this fixture only. In a different collection copy the chunk ID shown by search or read. A quote of `5 ms` attributed to `old.md` should fail verification.
+示例输出节选
+
+```text
+Case demo status completed audit True replay True pending []
+Current exposure is 5 ms / Old exposure was 8 ms
+```
+
+看报告中 new.md 与 old.md 的第 2 行、版本标记和 admin.md 的第 1 行。改变原件后旧回放应失败。请用新目录重新建立索引。

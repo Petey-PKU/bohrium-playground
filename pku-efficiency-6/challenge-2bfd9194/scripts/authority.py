@@ -7,10 +7,10 @@ from integrity import strict_loads
 
 CURRENT = "canonical_current"
 OLD = "superseded_or_retracted"
-ACTIVE = re.compile(r"(?i)\b(?:sole\s+)?(?:canonical|authoritative|current version|official version)\b|唯一现行|唯一权威|权威版本|现行正式版|唯一有效")
-PAST = re.compile(r"(?i)\b(?:retract\w*|withdrawn|deprecated|superseded|obsolete|retired)\b|作废|撤回|已替代|已取代|废弃|失效")
-FORWARD = re.compile(r"(?i)\b(?:supersedes?|replaces?|retracts?)\b|取代|替代")
-REVERSE = re.compile(r"(?i)\b(?:superseded|replaced)\s+by\b|被|由")
+ACTIVE = re.compile(r"(?i)\b(?:sole\s+)?(?:canonical|authoritative|current version|official version)\b|唯一现行|唯一权威|权威版本|现行正式版|唯一有效|现行版|现行文件|现行规程|有效版本|现行正本|正式生效|仅采用|唯一正本|当前有效|当前版本|唯一采用|唯一正式|定为正本|以此为准")
+PAST = re.compile(r"(?i)\b(?:retract\w*|withdrawn|deprecated|superseded|obsolete|retired)\b|作废|撤回|已替代|已取代|废弃|失效|停用|废止|不再使用|已撤销|已过期")
+FORWARD = re.compile(r"(?i)\b(?:supersedes?|replaces?|retracts?)\b|取代|替代|替换|代替|接替")
+REVERSE = re.compile(r"(?i)\b(?:superseded|replaced)\s+by\b|被|由(?=[^，。；;]*?(?:取代|替代|替换|代替|接替))")
 ALIAS = re.compile(r"(?i)\b(?:alias(?:es)?|redirect|copy of|duplicate of)\b|副本|别名|更名")
 NEGATIVE = re.compile(r"(?i)\b(?:not|never|might|possibly|whether|if)\b|尚未|并非|不是|未被|是否|[?？]")
 
@@ -43,8 +43,9 @@ def _roles(text, names):
         if ACTIVE.search(clean):
             return [(spots[0][1], CURRENT, None)]
         return []
-    rev = REVERSE.search(clean)
-    op = rev or FORWARD.search(clean)
+    # 由新稿替换旧稿 puts both names to the right of 由. Only reverse a predicate between names.
+    rev = REVERSE.search(clean, spots[0][2], spots[-1][0])
+    op = rev or FORWARD.search(clean, spots[0][2], spots[-1][0])
     if not op:
         return []
     left = [p for pos, p, _ in spots if pos < op.start()]

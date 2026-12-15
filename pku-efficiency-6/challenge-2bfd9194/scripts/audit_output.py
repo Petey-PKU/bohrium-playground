@@ -12,8 +12,9 @@ import archives
 from catalog import COPY, LINK, file_path, load, projections, require, save, source
 from doc_extract import audit_input_library, sha256_file, utc_now_iso, validate_output_contract
 from integrity import check_roots, finalize, verify_inputs
-from lib_ops import OPS, file_mode, nonempty, pointer, private_hashes, restricted
+from lib_ops import check_destination, OPS, file_mode, nonempty, pointer, private_hashes, restricted
 from preview import check_previews
+from mapping import reuse
 
 DATA_ERRORS = (OSError, KeyError, ValueError, TypeError, AttributeError, IndexError, RecursionError)
 
@@ -21,6 +22,10 @@ DATA_ERRORS = (OSError, KeyError, ValueError, TypeError, AttributeError, IndexEr
 def verify_entry(inp, out, docs, r, records, authority):
     op, src, dst = r["op"], r.get("src"), r.get("dst")
     status = r["status"]
+    if op == "reuse":
+        expected = reuse(docs,r,records,out)
+        require(all(r.get(k)==v for k,v in expected.items()), "Invalid reused duplicate")
+        return
     if op == "skip":
         require(src in docs and status == "skipped_with_reason" and nonempty(r.get("reason"))
                 and nonempty(r.get("recovery_action")), "Skip needs source, reason and recovery")
@@ -31,6 +36,8 @@ def verify_entry(inp, out, docs, r, records, authority):
         require(r["dst_sha256"] == sha256_file(path), f"Output digest mismatch: {dst}")
     if op in COPY | LINK | {"extract_archive"}:
         doc = source(docs, src, archive=op in COPY)
+        require(not doc["signals"].get("copy_prohibited"), "Workorder prohibits placement")
+        check_destination(doc,dst)
         require(doc["sha256"] == r["src_sha256"], f"Source digest mismatch: {src}")
     if op in COPY:
         mode = stat.S_IMODE(path.stat().st_mode)
@@ -81,7 +88,7 @@ def native_records(obj, docs, verified, errors):
             native_records(item, docs, verified, errors)
     elif isinstance(obj, dict):
         src = obj.get("src", obj.get("source_path"))
-        dst = obj.get("dst", obj.get("alias_pointer_dst"))
+        dst = obj.get("dst", obj.get("dest", obj.get("alias_pointer_dst")))
         if isinstance(src, str) and isinstance(dst, str) and obj.get("status") not in ("skipped", "failed", "blocked", "partial"):
             src = src.removeprefix("/input/")
             dst = dst.removeprefix("/app/output/")
@@ -100,11 +107,15 @@ def native_records(obj, docs, verified, errors):
             native_records(value, docs, verified, errors)
 
 
-def reconcile(audit, inp, out, result, records, errors, warnings):
+def reconcile(audit, inp, out, result, records, errors, warnings, pending=None):
     docs = {d["rel_path"]: d for d in audit["documents"]}
     verified, failures = [], []
     for idx, r in enumerate(records):
         try:
+            if r["op"] == "blocked":
+                require(r.get("status") == "blocked" and r.get("reason") and r.get("recovery_action"),
+                        "Blocked operation needs reason and recovery")
+                continue
             if r["op"] in {"audit_scan", "exception_detected"}:
                 continue
             if r.get("status") in {"unavailable", "failed"}:
@@ -118,7 +129,7 @@ def reconcile(audit, inp, out, result, records, errors, warnings):
         if not any(all(failure.get(k) == r.get(k) for k in ("op", "src", "dst", "source_file"))
                    for r in verified):
             errors.append(f"Unresolved failed operation: {failure.get('op')} {failure.get('src')} -> {failure.get('dst')}")
-    disposition = COPY | {"skip", "alias", "extract_archive"}
+    disposition = COPY | {"skip", "alias", "extract_archive", "reuse"}
     accounted = {r["src"] for r in verified if r["op"] in disposition}
     missing = sorted(set(docs) - accounted)
     if missing:
@@ -138,7 +149,7 @@ def reconcile(audit, inp, out, result, records, errors, warnings):
         ok = any(satisfies(req, r) for r in verified)
         requested.append(dict(request=req, verified=ok))
         if not ok:
-            errors.append("Missing required operation " + json.dumps(req, ensure_ascii=False))
+            (warnings if pending else errors).append("Missing required operation " + json.dumps(req, ensure_ascii=False))
             if result.get("status") in ("completed", "complete", "success", "ok"):
                 errors.append("Completion claim contradicted by unmet workorder")
     preserved = {r["src"] for r in verified if r["op"] in COPY}
@@ -179,9 +190,9 @@ def final_tree(out):
     save(out / "directory_tree.txt", "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in sorted(paths)), generated=True)
 
 
-def run_audit(input_dir, output_dir, work_dir=None):
+def run_audit(input_dir, output_dir, work_dir=None, *, pending=None, inventory=None):
     check_roots(input_dir, output_dir, work_dir)
-    audit = audit_input_library(input_dir, work_dir=work_dir)
+    audit = inventory if inventory is not None else audit_input_library(input_dir, work_dir=work_dir)
     work = audit["workorder"]
     errors, warnings = verify_inputs(audit, output_dir), []
     result, checks = {}, {}
@@ -196,12 +207,15 @@ def run_audit(input_dir, output_dir, work_dir=None):
     try:
         ops = load(output_dir / "operations_log.json")
         require(isinstance(ops, list) and all(isinstance(r, dict) for r in ops), "Expected array of operation objects")
-        checks["handover"] = reconcile(audit, input_dir, output_dir, result, ops, errors, warnings)
+        checks["handover"] = reconcile(audit, input_dir, output_dir, result, ops, errors, warnings, pending)
     except DATA_ERRORS as exc:
         errors.append("Cannot reconcile delivery: " + str(exc)[:250])
     report = dict(case_id=work["case_id"], audited_at=utc_now_iso(), checks=checks, overall_pass=not errors,
                   hard_error_count=len(errors), hard_errors=errors, warning_count=len(warnings), warnings=warnings,
                   scope="Structural, source and artifact checks. Review prose instructions and scientific interpretation manually.")
+    if pending is not None:
+        report["task_complete"] = not pending and not errors
+        report["pending"] = pending
     final_tree(output_dir)
     finalize(output_dir, "audit_report.json", report)
     return report

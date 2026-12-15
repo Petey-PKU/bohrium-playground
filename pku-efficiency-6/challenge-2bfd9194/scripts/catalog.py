@@ -13,12 +13,14 @@ from copy import deepcopy
 from pathlib import Path
 
 import authority as rules
+from search_library import best_unit, scope_terms, describe
 from doc_extract import compute_version_diff, safe_output, sha256_file, strict_loads
 
 RESERVED = {
     "result.json", "library_manifest.json", "operations_log.json", "search_results.json",
     "INPUT_SHA256SUMS.txt", "SHA256SUMS.txt", "audit_report.json", "replay_verify.py",
-    "directory_tree.txt", "metadata_catalog.csv",
+    "directory_tree.txt", "metadata_catalog.csv", "operations-log.json", "handover_report.md",
+    "library_index.json", "search_library.py", "version_lineage.json", "exceptions_and_recovery.json",
 }
 COPY = {"copy", "ingest", "restore", "quarantine"}
 LINK = {"alias", "redirect"}
@@ -193,10 +195,6 @@ def lineage(docs, authority, items):
     return clean
 
 
-def words(text):
-    return set(re.findall(r"[^\W_]+", text.casefold(), re.UNICODE))
-
-
 def search(audit, query, operations=(), limit=8, identifier=None, decisions=()):
     """Route identifiers first, score one real coordinate per document, collapse duplicates."""
     require(isinstance(query, str) and query.strip() and limit > 0, "Nonempty query and positive limit required")
@@ -204,7 +202,6 @@ def search(audit, query, operations=(), limit=8, identifier=None, decisions=()):
     # old.md and current.md are identifiers, not intent clues.
     cleaned = re.sub(r"[^\s]*[.]\w+", " ", q)
     history = bool(re.search(r"\b(old|history|historical|prior|retracted)\b|旧版|历史|初稿", cleaned))
-    terms = words(cleaned) - set("the for what of in locate current version is find".split())
     dest, links, roles = defaultdict(list), defaultdict(list), deepcopy(audit["version_authority"])
     aliases = set()
     for d in decisions:
@@ -214,7 +211,7 @@ def search(audit, query, operations=(), limit=8, identifier=None, decisions=()):
     for r in operations:
         if r.get("status") != "ok":
             continue
-        if r["op"] in COPY:
+        if r["op"] in COPY - {"quarantine"}:
             dest[r["src"]].append(r["dst"])
         if r["op"] in LINK:
             if r["op"] == "alias":
@@ -238,32 +235,30 @@ def search(audit, query, operations=(), limit=8, identifier=None, decisions=()):
     hits, excluded = [], []
     for doc in audit["documents"]:
         src = doc["rel_path"]
-        if doc["signals"]["disclosure_prohibited"] or not doc["units"]:
+        if (doc["signals"]["disclosure_prohibited"] or not doc["units"]
+                or any(r.get("src") == src and r.get("op") in ("skip", "quarantine") for r in operations)
+                and not dest[src]):
             excluded.append(src)
             continue
         role = roles.get(src, {}).get("role", "unknown")
         routes = [p for p in dict.fromkeys([src] + dest[src] + links[src])
                   if rules.mentions(q, {p.casefold(), Path(p).name.casefold()})]
-        best, loc, sample = 0, None, None
-        for u in doc["units"]:
-            raw = u["text"]
-            text = raw.casefold()
-            score = len(words(text) & terms) + 3 * (q in text)
-            if score > best:
-                best, loc = score, u["locator"]
-                position = text.find(q)
-                if position < 0:
-                    position = min((text.find(k) for k in terms if k in text), default=0)
-                start = max(0, position - 80)
-                sample = raw[start:start + 240]
+        best, picked = best_unit(doc["units"], query)
+        loc, sample = picked.get("locator"), picked.get("text")
+        scope = scope_terms([src] + dest[src],doc["units"],query)
+        if routes and not best and role and doc["units"]:
+            unit = next((u for u in doc["units"] if u["text"].strip()), None)
+            if unit:
+                loc, sample = unit["locator"], unit["text"][:240]
         if not best and not routes:
             continue
         rank = (2 if role == ("superseded_or_retracted" if history else "canonical_current")
                 else 0 if role in {"conflict", "superseded_or_retracted"} else 1)
         primary = roles.get(src, {}).get("source") != "exact_duplicate" and src not in aliases
-        hits.append(((bool(routes), rank, best, primary), dict(
+        hits.append(((bool(routes), len(scope), bool(picked.get("table")), rank, best, primary), dict(
+            scope=scope, table=picked.get("table",{}),
             src=src, sha256=doc["sha256"], role=role, authority=roles.get(src),
-            locator=loc, excerpt=sample, routed_by=routes, destinations=list(dict.fromkeys(dest[src])),
+            locator=loc, excerpt=sample, routed_by=routes, text_match=bool(best), destinations=list(dict.fromkeys(dest[src])),
             extraction_status=doc["extraction_status"])))
     unique = {}
     for _, item in sorted(hits, key=lambda v: v[0], reverse=True):
@@ -271,8 +266,14 @@ def search(audit, query, operations=(), limit=8, identifier=None, decisions=()):
             unique[item["sha256"]].setdefault("duplicates", []).append(item["src"])
         else:
             unique[item["sha256"]] = item
-    return dict(id=identifier, query_sha256=hashlib.sha256(query.encode()).hexdigest(),
-                total=len(audit["documents"]), excluded=excluded, matched=len(unique), hits=list(unique.values())[:limit])
+    chosen = list(unique.values())[:limit]
+    if chosen and chosen[0]["scope"]:
+        chosen = [h for h in chosen if h["scope"] or h["routed_by"]]
+    if chosen and chosen[0]["table"]:
+        chosen = [h for h in chosen if h["table"] or h["routed_by"]]
+    answer = describe(chosen[0]) if chosen and chosen[0]["text_match"] else None
+    return dict(id=identifier, answer=answer, query_sha256=hashlib.sha256(query.encode()).hexdigest(),
+                total=len(audit["documents"]), excluded=excluded, matched=len(chosen), hits=chosen)
 
 
 def projections(audit, ops, overrides, decisions):
@@ -297,6 +298,22 @@ def projections(audit, ops, overrides, decisions):
     work = audit["workorder"]
     searches = [search(audit, req["question"], ops, identifier=req["id"], decisions=versions)
                 for req in work.get("searches", []) + work.get("explicit_questions", [])]
+    placements={r["src"]:r for r in ops if r.get("op") in COPY-{"quarantine"} and r.get("status")=="ok"}
+    for i,sr in enumerate(searches):
+        picked=next((r for r in reversed(ops) if r["op"]=="search" and r.get("id")==sr["id"]
+                    and r.get("query_sha256")==sr["query_sha256"] and "sources" in r),None)
+        if picked is None:
+            continue
+        refs=picked["sources"]
+        require(all(p in placements and not docs[p]["signals"]["disclosure_prohibited"] for p in refs),
+                "Selection needs a verified public placement")
+        hits=[dict(src=p,sha256=docs[p]["sha256"],dst=placements[p]["dst"]) for p in refs]
+        searches[i]=dict(id=sr["id"],query_sha256=sr["query_sha256"],matched=len(hits),
+                         sources=refs,hits=hits)
+        if picked.get("response") is not None:
+            row=picked["response"]
+            require(row.get("id")==sr["id"] and refs==[row.get("src")],"Answer lacks its selected source")
+            searches[i]["response"]=row
     catalog = io.StringIO(newline="")
     fields = ["title", "authors", "operator", "maintainer", "date", "version_marker",
               "doc_id", "project_id", "doi", "instrument", "status_marker"]

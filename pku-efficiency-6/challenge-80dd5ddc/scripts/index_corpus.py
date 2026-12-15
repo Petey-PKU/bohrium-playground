@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Step 1 (Read-Only): Audit /input across 6 dimensions, build version-aware coordinate KB index & bounded brief (v5.0)."""
+"""Step 1 (Read-Only): Audit /input across 6 dimensions, build version-aware coordinate KB index & bounded brief (v6.0)."""
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ def build_kb_index(audit: Dict[str, Any]) -> Dict[str, Any]:
                     "text": txt,
                 })
     return {
-        "schema_version": "5.0",
+        "schema_version": "6.0",
         "generated_at": utc_now_iso(),
         "case_id": audit["workorder"]["case_id"],
         "input_root": audit["manifest_6dim"]["input_root"],
@@ -261,7 +261,7 @@ def _format_corpus_brief(audit: Dict[str, Any], max_brief_chars: int = 24000, ma
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Read-only 6-dim corpus auditor and version-aware coordinate KB indexer (v5.0).")
+    parser = argparse.ArgumentParser(description="Read-only 6-dim corpus auditor and version-aware coordinate KB indexer.")
     parser.add_argument("--input", required=True)
     parser.add_argument("--work", required=True)
     parser.add_argument("--output", required=True)
@@ -270,10 +270,13 @@ def main() -> int:
 
     if args.max_brief_chars < 1:
         parser.error("--max-brief-chars must be positive")
-    check_roots(Path(args.input), Path(args.output), Path(args.work))
-    input_dir = Path(args.input).resolve()
-    work_dir = Path(args.work).resolve()
-    output_dir = Path(args.output).resolve()
+    initialize(Path(args.input), Path(args.work), Path(args.output), args.max_brief_chars)
+    return 0
+
+
+def initialize(inp, work, out, max_brief_chars=24000, quiet=False):
+    check_roots(inp, out, work)
+    input_dir, work_dir, output_dir = inp.resolve(), work.resolve(), out.resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -290,7 +293,13 @@ def main() -> int:
     ops = read_log(output_dir) if ops_path.exists() else []
     projection = check_repairs(output_dir, ops, audit)
     kb_index["repairs"] = projection
-    brief_md = _format_corpus_brief(audit, max_brief_chars=args.max_brief_chars)
+    if (output_dir / "kb_index.json").is_file():
+        old = read(output_dir,"kb_index.json")
+        if isinstance(old,dict) and old.get("generated_at"):
+            kb_index["generated_at"] = old["generated_at"]
+    if (output_dir / "library_manifest.json").exists() and previous.get("generated_at"):
+        audit["manifest_6dim"]["generated_at"] = previous["generated_at"]
+    brief_md = _format_corpus_brief(audit, max_brief_chars=max_brief_chars)
     brief_path = work_dir / "corpus_brief.md"
     atomic_write(brief_path, brief_md)
     dump(output_dir / "library_manifest.json", dict(audit["manifest_6dim"], repairs=projection))
@@ -303,7 +312,14 @@ def main() -> int:
     dump(ops_path, ops)
     results, events = auto_search(kb_index, audit["workorder"])
     dump(work_dir / "retrieval.json", results)
-    dump(ops_path, ops + events)
+    # Re-running a stable corpus is not a second repair or a new discovery.
+    unique = {}
+    for event in ops + events:
+        key = json.dumps({k:v for k,v in event.items() if k != "timestamp"}, sort_keys=True)
+        unique.setdefault(key, event)
+    dump(ops_path, list(unique.values()))
+    if quiet:
+        return audit, kb_index, results
     m6 = audit["manifest_6dim"]
     print(
         f"[index_corpus] Case={m6['case_id']} | Total={m6['total_files_discovered']} "
