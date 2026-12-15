@@ -1,0 +1,7 @@
+{
+  "case_id": "illustration-signal",
+  "objective": "Does one high reading change the mean across replicate vials?",
+  "output_contract": {
+    "required_fields": ["case_id", "status", "anomalies", "trends", "uncertainty"]
+  }
+}
