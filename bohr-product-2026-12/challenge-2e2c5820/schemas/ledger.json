@@ -1,0 +1,146 @@
+{
+  "title": "Default calculation ledger",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "plan_audits",
+    "overall_verdict",
+    "recommended_plan_id",
+    "sources",
+    "uncertainty",
+    "change_records",
+    "evidence",
+    "contracts",
+    "recommendation_policy",
+    "selection_rule",
+    "conflict_evidence",
+    "calculation_index",
+    "limits"
+  ],
+  "properties": {
+    "plan_audits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "plan_id",
+          "version_key",
+          "verdict",
+          "domain_checks",
+          "arithmetic",
+          "blockers",
+          "conditions",
+          "revision",
+          "calculation_id",
+          "counterfactual",
+          "limits",
+          "plan_notes"
+        ],
+        "properties": {
+          "domain_checks": {
+            "type": "array",
+            "minItems": 7,
+            "maxItems": 7,
+            "items": {
+              "type": "object",
+              "required": [
+                "domain",
+                "owner",
+                "status",
+                "action",
+                "calculation_id"
+              ]
+            }
+          },
+          "counterfactual": {
+            "type": "object",
+            "required": [
+              "distinct_states_tested",
+              "passing_states_count",
+              "unique_minimum",
+              "tied_optimal_alternatives",
+              "trials"
+            ],
+            "properties": {
+              "trials": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "trial_id",
+                    "changes",
+                    "total_cost",
+                    "elapsed_hours",
+                    "required_samples",
+                    "remaining_blockers",
+                    "passes_hard_constraints"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "recommended_plan_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "enum": [
+        "partial",
+        "completed"
+      ]
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source_file",
+          "original_coordinate",
+          "quote_or_value",
+          "calculation_id",
+          "claim_id",
+          "conclusion",
+          "limitation"
+        ]
+      }
+    },
+    "recommendation_policy": {
+      "enum": [
+        "latest_nonblocked",
+        "feasible_before_conditional"
+      ]
+    },
+    "calculation_index": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "kind",
+          "pointer"
+        ]
+      }
+    },
+    "limits": {
+      "type": "array",
+      "minItems": 1
+    },
+    "conflict_evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "field",
+          "kept",
+          "ignored"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+domain,owner,verification,hold_until
+hypotheses_and_variables,PI,endpoint and contrast,decision rule signed
+controls,PI,comparator and group counts,control log reconciled
+equipment_and_materials,facility,model and lot,stock and lead confirmed
+time_cost_and_samples,manager,booking and demand,capacity and totals verified
+parameter_ranges,method lead,units and allowed values,setting supported
+risks_and_contingencies,PI,trigger and fallback,restart authorized
+ethics_and_safety,compliance,applicability and dates,scope confirmed

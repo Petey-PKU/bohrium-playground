@@ -1,45 +1,33 @@
-# Experiment Feasibility Auditor (`experiment-feasibility-auditor`)
+# Experiment Feasibility Auditor · 4.1
 
-A deterministic-first, verifiable Agent Skill for **Experimental Plan Resource, Arithmetic, Parameter-Domain, and Risk Feasibility Auditing** (`challenge-2e2c5820`).
+供组内立项复核、送审自查和版本比较使用。脚本从原始材料复算费用、工期、占机、样本和离散参数，评审人核实科学判断及放行范围。所有示例均为虚构规划。审查结果不能证明已获审批、已完成预约或已取得实验效果。
 
-## Architecture Overview
+## 快速运行
 
-1. **Stage 1 — Deterministic Audit Engine (`scripts/feasibility_audit_engine.py`)**:
-   - Read-only `/input` inventory with SHA-256 hashing, magic-byte sniffing, and multi-format extraction (JSON, CSV/TSV, Markdown/TXT, PDF via `fitz`/`pypdf`/`pdftotext`/pure-Python fallback, and pure-stdlib OOXML `.docx`/`.xlsx`/`.pptx`).
-   - Multi-version candidate plan discovery (`v1`/`v2`/`v3` or arbitrary N plans) and contract consolidation (resource, price, booking calendar, sample supply, finite parameter domains, ethics/safety).
-   - Exact `Decimal` arithmetic solvers: line-item & total budget reconciliation, booking overlap & procurement/ethics lead-time critical-path analysis, unit-aware sample conservation, unit-normalized finite parameter-domain checks, four-state resource availability matching, and cross-version blocker diffs.
-   - Writes an honest early `/app/output/result.json` checkpoint and `/app/work/audit_dossier.md`.
-2. **Stage 2 — Grounded Semantic Review + Calculator (`scripts/calc_helper.py`)**:
-   - Agent reviews actual primary scientific sources and `/app/work/audit_dossier.md`, verifies prose-only claims/controls/risks/ethics with verbatim quotes, uses `calc_helper.py` for any ad-hoc arithmetic or unit conversion, and writes `/app/work/audit_findings.json`.
-3. **Stage 3 — Finalization, 8-Gate Verification & Third-Party Replay (`scripts/finalize_and_verify.py`, `scripts/replay_audit.py`)**:
-   - Produces `result.json`, `feasibility_checklist.json/.csv`, `resource_budget_schedule.json`, `version_comparison.json`, `confirmation_and_escalation.json`, `feasibility_report.md`, `audit_log.jsonl`, `SHA256SUMS.txt`, `verification_report.json`, and copies standalone `replay_audit.py` into `/app/output/`.
-   - Enforces 8 mandatory gates (`G1`–`G8`), including Absent≠Satisfied, verbatim quote back-link checks against `/input`, `Decimal` arithmetic reconciliation, and verdict/blocker honesty.
+Python 3.9 以上。内置示例和原生合同校验只用标准库。在包根目录执行 `python3 -B eval_kit/evaluate.py`，验证完整示例、双策略选版、评审合并与离线重放。开发仓库可加 `--full` 运行独立回归。详见 [光学读数示例](examples/minimal_example.md)。
 
-## Dependencies & Runtime Compatibility
+处理实际工单时，将原件放入 `input/`，为每份工单使用独立工作区。先运行
 
-- **Core**: Python 3.9+ standard library only (zero mandatory third-party packages; runs fully offline).
-- **Optional auto-detected container tools**: `fitz` (PyMuPDF), `pypdf`, `pdftotext`, `pdftoppm`, `tesseract` (for scanned PDFs).
-- **Skill package constraints**: Pure UTF-8 text files only, well within ≤50 files / ≤500 KB per file / ≤2 MB total, zero symlinks or binaries.
+```bash
+python3 -B scripts/audit.py inspect --input input --work work --output output
+```
 
-## Package Manifest
+对照 `task.md`、`case.json` 和 `work/review_brief.md`，核实 `work/facts.json`、原文及版本。按 [SKILL.md](SKILL.md) 建立 `work/agent_review.json`。无需补充时可使用 `templates/agent_review.json` 的空对象结构。用 `plan_updates` 写分版判断，工单专属字段放在 `native`。随后运行
 
-- `SKILL.md` — Core Skill definition & 3-step execution protocol
-- `SUBMISSION.md` — Challenge submission narrative & local benchmark evidence
-- `GITHUB_URL.txt` — Public GitHub repository pointer (+5 bonus)
-- `scripts/audit_common.py` — Shared parser, unit converter, contract reader, quote verifier
-- `scripts/feasibility_audit_engine.py` — Stage 1 deterministic audit engine
-- `scripts/calc_helper.py` — Stage 2 deterministic `Decimal` arithmetic & unit CLI
-- `scripts/finalize_and_verify.py` — Stage 3 deliverable builder & 8-gate verifier
-- `scripts/replay_audit.py` — Standalone zero-dependency third-party replay verifier
-- `templates/seven_domain_checklist.yaml` — Declarative 7-domain, 35-check taxonomy
-- `templates/unit_and_compliance_rules.json` — Physical unit & IRB/IACUC/IBC/EHS trigger rules
-- `schemas/result_schema.json` — JSON Schema for `result.json`
-- `references/feasibility_rubric_and_gates.md` — Detailed domain & 8-gate reference
-- `references/exception_and_escalation_playbook.md` — Corrupt/missing/conflicting input playbook
-- `examples/minimal_example.md` — Illustrative minimal input/output walkthrough
+```bash
+python3 -B scripts/audit.py finish --work work --output output --review work/agent_review.json
+python3 -B scripts/audit.py replay --input input --output output
+```
 
-## Known Boundaries & Limitations
+有 `must_fix` 时按提示修正评审输入并重跑 finish。保留输出目录和初稿，交付件由 finish 一并生成。重放核对原件、四份产物和 `replay_manifest.json` 中的散列。清单与原件若同时被改写，散列无法证明来源真实性。
 
-- Does not access external live lab booking APIs, vendor ERP portals, or institutional IRB databases; all resource/price/booking contracts are evaluated strictly as prospective planning inputs.
-- Cannot decrypt password-protected PDFs or bypass OS permission denials (`chmod 000`); logs exact error codes and sets `status: "partial"`.
-- Cross-currency arithmetic without an explicit FX rate is intentionally blocked rather than silently approximated.
+## 复核顺序
+
+1. 在 `result.json` 查原版裁决。默认 `latest_nonblocked` 选无硬阻塞的最新可行或有条件可行版本。仅工单明确要求 `feasible_before_conditional` 时才先比较等级。无合格原版则推荐为空。`completed` 表示审查已完成，开工另需核对放行条件。`partial` 提示仍有工作或证据缺口。
+2. 在 `feasibility_report.md` 核对硬阻塞、时间交集、准备起点、最早结束、修订和未决事项。在 `feasibility_checklist.csv` 按责任人分派七域复核。逐版签署时查看合规行的版本备注、条件和限制。按纯文本导入，禁用公式计算。
+3. 在 `calculation_ledger.json` 用 `calculation_index[calculation_id]` 的 JSON 指针查评审、计算或合同依据。按 `evidence_id` 核对原文位置与原值。`conflict_evidence` 分列保留和舍弃的来源。闭合的原生合同仅输出声明的字段，账本保留全部判断。
+4. 查看每版 `counterfactual.trials`。原始组合数包含重复选项。单位等价的组合只计一个状态。并列最优时 `tied_optimal_alternatives` 包含所选代表。未穷举或仍有计算缺口时不宣称最小。原版通过时 `revision` 为空。
+
+## 适用范围与维护
+
+详见 [输入与计算约定](references/input_and_math.md)。带明确对应关系的预约给出依赖路径的日历边界，跨设备排程、人员冲突、科学充分性和审批适用性仍需人工确认。缺少 PDF 工具、图像页、错位表格或相互矛盾的合同可能影响判断。原生合同校验覆盖文档列出的递归规则，外部引用及复杂组合需另查。扩展规则时同步修改 `schemas/`、模板、示例及回归，并在发布前逐文件核对冻结版本。

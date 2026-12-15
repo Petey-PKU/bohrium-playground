@@ -1,2 +1,1 @@
 https://github.com/Petey-PKU/bohrium-playground/tree/main/bohr-product-2026-12/challenge-2e2c5820
-SKILL.md

@@ -1,95 +1,181 @@
-# Minimal Illustrative Usage Example
+# 光学读数复核 · 4.1 可执行示例
 
-> **IMPORTANT**: Everything below is a **minimal illustrative example** solely to demonstrate the interface, invocation workflow, and output format. It is NOT an official test case or formal evaluation output.
+在包根目录运行 `python3 -B eval_kit/evaluate.py`。程序读取下方工单、论文算例和两个 JSON 块，在临时目录依次运行 inspect、finish 和 replay，逐字段对照输出，并另测双策略选版和评审合并。手动运行时将两个文本块依次保存为 `input/task.md`、`input/paper.md`，第一个 JSON 块保存为 `input/case.json`，按 README 操作。
 
-## 1. Illustrative Input Layout (`/tmp/demo_case/input/`)
+```text
+Check time and budget. Recommend the latest eligible version. Require PI review before release.
+```
 
-`case.json` (minimal excerpt):
+```text
+Historical illustration only
+| resource | unit_price |
+| --- | --- |
+| reader | 9 |
+```
+
+## 输入
+
 ```json
 {
-  "case_id": "demo-versioned-feasibility-001",
-  "output_contract": {
-    "required_fields": ["case_id", "overall_verdict", "recommended_plan_id", "plan_audits", "version_comparison"]
-  },
-  "budget_cap": "10000",
-  "currency": "CNY",
-  "deadline_days": 20,
-  "resources": [
-    {"name": "HPLC-MS", "status": "available", "hourly_rate": "300"},
-    {"name": "Cryo-TEM", "status": "unavailable"},
-    {"name": "Kit-Alpha", "status": "procurement_needed", "unit_price": "1200", "lead_time_days": 10}
-  ],
-  "existing_bookings": [
-    {"equipment": "HPLC-MS", "start": "2026-12-20T09:00", "end": "2026-12-20T17:00", "owner": "Lab-B"}
-  ],
-  "parameter_domains": {
-    "reaction_temp": {"min": "20", "max": "80", "unit": "C"}
-  },
-  "sample_supply": {"available": "24", "unit": "mL"},
-  "candidate_plans": [
-    {
-      "plan_id": "plan_v1",
-      "version": "v1",
-      "hypothesis": "Catalyst X improves yield >15% at 95 C.",
-      "controls": "Vehicle control + positive control included.",
-      "resources_required": ["HPLC-MS", "Cryo-TEM"],
-      "cost_items": [{"name": "HPLC-MS", "qty": 10, "unit_price": 300}],
-      "parameters": {"reaction_temp": {"value": "95", "unit": "C"}},
-      "bookings": [{"equipment": "HPLC-MS", "start": "2026-12-20T10:00", "end": "2026-12-20T14:00"}],
-      "samples": {"groups": 4, "replicates": 6, "per_sample_amount": "1.5", "unit": "mL"}
-    },
-    {
-      "plan_id": "plan_v2",
-      "version": "v2",
-      "hypothesis": "Catalyst X improves yield >15% at 65 C.",
-      "controls": "Vehicle control + positive control included in sample count.",
-      "resources_required": ["HPLC-MS", "Kit-Alpha"],
-      "cost_items": [
-        {"name": "HPLC-MS", "qty": 10, "unit_price": 300},
-        {"name": "Kit-Alpha", "qty": 3, "unit_price": 1200}
-      ],
-      "declared_total_cost": "6600",
-      "parameters": {"reaction_temp": {"value": "338.15", "unit": "K"}},
-      "steps": [{"step_id": "S1", "resource": "Kit-Alpha", "start_day": 12, "end_day": 18, "equipment_hours": 10}],
-      "bookings": [{"equipment": "HPLC-MS", "start": "2026-12-21T09:00", "end": "2026-12-21T15:00"}],
-      "samples": {"groups": 4, "replicates": 5, "per_sample_amount": "1.0", "attrition_rate": "0.1", "unit": "mL"},
-      "risks": "If HPLC drifts >2%, re-run calibration standard and escalate to core manager.",
-      "ethics": {"status": "non-biological inorganic synthesis, EHS SOP signed"}
+  "case_id": "demo-optics",
+  "budget_cap": 200,
+  "deadline_hours": 7,
+  "resources": {
+    "reader": {
+      "status": "available",
+      "hourly_rate": 40,
+      "capacity_hours": 4
     }
-  ]
+  },
+  "sample_supply": {
+    "available": 6
+  },
+  "parameter_domains": {
+    "gain": {
+      "unit": "dB",
+      "allowed_values": [
+        2,
+        4
+      ]
+    }
+  },
+  "plans": [
+    {
+      "plan_id": "optics",
+      "hypothesis": "Reference drift differs across trays",
+      "controls": "dark slide",
+      "risks": "Pause on reference drift",
+      "ethics": "inert slide set",
+      "equipment": [
+        "reader"
+      ],
+      "bookings": [
+        {
+          "equipment": "reader",
+          "start": "2027-04-09T02:00Z",
+          "end": "2027-04-09T06:00Z"
+        }
+      ],
+      "cost_items": [
+        {
+          "name": "reader",
+          "qty": 4
+        }
+      ],
+      "steps": [
+        {
+          "id": "warm",
+          "wait_hours": 2
+        },
+        {
+          "id": "scan",
+          "depends_on": [
+            "warm"
+          ],
+          "equipment": "reader",
+          "duration_hours": 4
+        }
+      ],
+      "samples": {
+        "groups": 2,
+        "replicates": 3,
+        "attrition_rate": 0
+      },
+      "parameters": {
+        "gain": {
+          "value": 3,
+          "unit": "dB"
+        }
+      }
+    }
+  ],
+  "output_contract": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "case_id",
+      "status",
+      "overall_verdict",
+      "recommended_plan_id",
+      "decisions"
+    ],
+    "properties": {
+      "case_id": {},
+      "status": {},
+      "overall_verdict": {},
+      "recommended_plan_id": {},
+      "decisions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "plan_id",
+            "total_cost",
+            "elapsed_hours",
+            "blocker_codes",
+            "revision"
+          ],
+          "properties": {
+            "plan_id": {},
+            "total_cost": {},
+            "elapsed_hours": {},
+            "blocker_codes": {},
+            "revision": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "status",
+                "changes",
+                "remaining_blockers"
+              ],
+              "properties": {
+                "status": {},
+                "changes": {},
+                "remaining_blockers": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }
 ```
 
-## 2. Invocation (3 Steps)
+## 实际运行的示例输出
 
-```bash
-SKILL_DIR=/skills/weekly-skill
-
-# Step 1: Deterministic audit engine & early checkpoint
-python3 "$SKILL_DIR/scripts/feasibility_audit_engine.py" \
-  --input /tmp/demo_case/input \
-  --work /tmp/demo_case/work \
-  --output /tmp/demo_case/output
-
-# Step 2 (Optional calc verification + write /tmp/demo_case/work/audit_findings.json)
-python3 "$SKILL_DIR/scripts/calc_helper.py" convert 338.15 K C
-
-# Step 3: Finalize deliverables & run 8-gate + third-party replay verification
-python3 "$SKILL_DIR/scripts/finalize_and_verify.py" \
-  --work /tmp/demo_case/work \
-  --output /tmp/demo_case/output
-
-python3 /tmp/demo_case/output/replay_audit.py \
-  --output-dir /tmp/demo_case/output \
-  --input-dir /tmp/demo_case/input
+```json
+{
+  "decisions": [
+    {
+      "plan_id": "optics",
+      "blocker_codes": [
+        "PARAMETER_OUT_OF_DOMAIN"
+      ],
+      "total_cost": 160,
+      "elapsed_hours": 6,
+      "revision": {
+        "status": "verified_minimal_revision",
+        "changes": {
+          "parameters.gain": {
+            "value": 2,
+            "unit": "dB"
+          }
+        },
+        "remaining_blockers": []
+      }
+    }
+  ],
+  "case_id": "demo-optics",
+  "status": "completed",
+  "overall_verdict": "infeasible",
+  "recommended_plan_id": null
+}
 ```
 
-## 3. Illustrative Output Summary (Example Only)
+## 如何复核
 
-- `plan_v1`: `infeasible` (`redesign_required`) — caught 4 deterministic hard blockers:
-  1. `RESOURCE_UNAVAILABLE`: `Cryo-TEM` is unavailable.
-  2. `BOOKING_CONFLICT_OVERLAP`: `HPLC-MS` slot `10:00–14:00` overlaps Lab-B reservation `09:00–17:00`.
-  3. `PARAMETER_OUT_OF_DOMAIN`: `reaction_temp = 95 C` exceeds allowed `[20, 80] C`.
-  4. `SAMPLE_SHORTFALL`: `4 * 6 * 1.5 = 36 mL` exceeds available `24 mL`.
-- `plan_v2`: `conditionally_feasible` (`proceed_after_conditions`) — `338.15 K -> 65 C` verified in `[20, 80] C`; budget `6600 <= 10000 CNY`; `22 mL <= 24 mL`; step starts Day 12 >= 10-day procurement lead time; only requires confirming `Kit-Alpha` procurement arrival before Day 12.
-- `verification_report.json`: `overall_pass: true (8/8 gates)` and `replay_audit.py`: `replay_pass: true`.
+1. 账本 `conflict_evidence` 采用 `case.json#/resources/reader/hourly_rate` 的 40，舍弃 `paper.md#line:4` 的历史示例价 9。占机 4 h 共 160。预约从 2027 年 4 月 9 日 02:00 UTC 到 06:00 UTC，预热需 2 h，最晚 00:00 UTC 开始。
+2. 在 `plan_audits[0].counterfactual.trials` 核对三个状态。原版增益 3 dB 超出离散集合。2 和 4 dB 均改一处且费用相同，故有两个并列最优解。`revision` 按修改记录字典序列出 2 dB。原版依旧不可行，推荐为空。
+3. 按 `calculation_index` 中 `C1.2` 的指针查对照评审，`C1.4` 的 working 指向费用、时间和样本计算。技术修订尚需负责人核对读数有效性并签字。闭合结果未声明的内容保留在账本、报告和清单。
